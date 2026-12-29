@@ -2,7 +2,7 @@
     "version": "0.1.0",
     "description": "A lightweight, fast, CPU-rendered Windows Process & System Manager built with Rust and CPUI.",
     "homepage": "https://github.com/lovebai/wints",
-    "license": "MIT",
+    "license": "GPL-3.0-only",
     "architecture": {
         "64bit": {
             "url": "https://github.com/lovebai/wints/releases/download/v0.1.0/wints-windows-x86_64.zip",
