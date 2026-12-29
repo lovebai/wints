@@ -25,7 +25,7 @@ use crate::model::{
     build_display_rows, format_cpu, format_memory, format_network, format_rate,
 };
 use crate::monitor::ProcessMonitor;
-use crate::settings::{APPEARANCE_OPTIONS, REFRESH_OPTIONS, Settings};
+use crate::settings::{REFRESH_OPTIONS, Settings};
 use crate::single_instance::SingleInstanceGuard;
 
 const WINDOW_TITLE: &str = "WinTS";
@@ -482,12 +482,36 @@ impl TaskManagerApp {
                 self.set_refresh_interval(ms);
             }
 
+            let is_dark = ui.theme().is_dark();
+            let theme_tooltip = match self.appearance {
+                Appearance::System if is_dark => "Theme: System (Dark) — click for Light",
+                Appearance::System => "Theme: System (Light) — click for Dark",
+                Appearance::Dark => "Theme: Dark — click for Light",
+                Appearance::Light => "Theme: Light — click for Dark",
+            };
             if ui
-                .select(&mut self.appearance, &APPEARANCE_OPTIONS)
-                .w(88)
-                .tooltip("Theme appearance")
-                .changed()
+                .button("Toggle theme")
+                .icon(if is_dark {
+                    IconName::Sun
+                } else {
+                    IconName::Moon
+                })
+                .icon_only()
+                .outline()
+                .tooltip(theme_tooltip)
+                .clicked()
             {
+                self.appearance = match self.appearance {
+                    Appearance::System => {
+                        if is_dark {
+                            Appearance::Light
+                        } else {
+                            Appearance::Dark
+                        }
+                    }
+                    Appearance::Dark => Appearance::Light,
+                    Appearance::Light => Appearance::Dark,
+                };
                 ui.set_appearance(self.appearance);
                 self.persist_settings();
             }

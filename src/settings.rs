@@ -12,13 +12,6 @@ pub const REFRESH_OPTIONS: [(u64, &str); 5] = [
     (10000, "10s"),
 ];
 
-/// Available appearance themes.
-pub const APPEARANCE_OPTIONS: [(Appearance, &str); 3] = [
-    (Appearance::System, "System"),
-    (Appearance::Light, "Light"),
-    (Appearance::Dark, "Dark"),
-];
-
 pub const DEFAULT_REFRESH_MS: u64 = 2000;
 pub const DEFAULT_WINDOW_SIZE: (f32, f32) = (1160.0, 740.0);
 const MIN_WINDOW_W: f32 = 640.0;
