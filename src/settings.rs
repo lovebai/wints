@@ -161,23 +161,7 @@ impl Settings {
                 "sort_direction" => match val.to_ascii_lowercase().as_str() {
                     "asc" => sort_dir = Some(SortDirection::Ascending),
                     "desc" => sort_dir = Some(SortDirection::Descending),
-                    "appearance" => match val.to_ascii_lowercase().as_str() {
-                    "system" => settings.appearance = Appearance::System,
-                    "light" => settings.appearance = Appearance::Light,
-                    "dark" => settings.appearance = Appearance::Dark,
                     _ => {}
-                },
-                "group_processes" => match val.to_ascii_lowercase().as_str() {
-                    "true" | "1" => settings.group_processes = true,
-                    "false" | "0" => settings.group_processes = false,
-                    _ => {}
-                },
-                "show_system_processes" => match val.to_ascii_lowercase().as_str() {
-                    "true" | "1" => settings.show_system_processes = true,
-                    "false" | "0" => settings.show_system_processes = false,
-                    _ => {}
-                },
-                _ => {}
                 },
                 "window_width" => {
                     if let Ok(w) = val.parse::<f32>()

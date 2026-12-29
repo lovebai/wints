@@ -14,26 +14,61 @@ use windows_sys::Win32::System::Com::{
 use windows_sys::Win32::UI::Shell::{SHFILEINFOW, SHGFI_ICON, SHGFI_LARGEICON, SHGetFileInfoW};
 use windows_sys::Win32::UI::WindowsAndMessaging::{DestroyIcon, GetIconInfo, HICON, ICONINFO};
 
-/// Caches extracted Windows executable icons by normalized lowercase file path.
+const DEFAULT_MAX_ICON_CACHE_ENTRIES: usize = 512;
+
+/// Bounded LRU cache of extracted Windows executable icons keyed by normalized lowercase path.
 pub struct IconCache {
-    cache: HashMap<String, Option<Bitmap>>,
+    cache: HashMap<String, (Option<Bitmap>, u64)>,
+    max_entries: usize,
+    tick: u64,
 }
 
 impl IconCache {
     pub fn new() -> Self {
+        Self::with_max_entries(DEFAULT_MAX_ICON_CACHE_ENTRIES)
+    }
+
+    pub fn with_max_entries(max_entries: usize) -> Self {
         Self {
-            cache: HashMap::with_capacity(256),
+            cache: HashMap::with_capacity(max_entries.min(256)),
+            max_entries,
+            tick: 0,
         }
+    }
+
+    fn next_tick(&mut self) -> u64 {
+        self.tick = self.tick.wrapping_add(1);
+        self.tick
+    }
+
+    fn insert_entry(&mut self, key: String, bmp: Option<Bitmap>) {
+        if self.max_entries == 0 {
+            return;
+        }
+        if !self.cache.contains_key(&key) && self.cache.len() >= self.max_entries {
+            if let Some(oldest_key) = self
+                .cache
+                .iter()
+                .min_by_key(|(_, (_, last_used))| *last_used)
+                .map(|(k, _)| k.clone())
+            {
+                self.cache.remove(&oldest_key);
+            }
+        }
+        let tick = self.next_tick();
+        self.cache.insert(key, (bmp, tick));
     }
 
     /// Returns a cached `Bitmap` for `exe_path`, extracting it from Windows Shell on first lookup.
     pub fn get_or_load(&mut self, exe_path: &str) -> Option<Bitmap> {
         let key = exe_path.to_lowercase();
-        if let Some(cached) = self.cache.get(&key) {
+        let tick = self.next_tick();
+        if let Some((cached, last_used)) = self.cache.get_mut(&key) {
+            *last_used = tick;
             return cached.clone();
         }
         let bmp = extract_exe_icon(exe_path);
-        self.cache.insert(key, bmp.clone());
+        self.insert_entry(key, bmp.clone());
         bmp
     }
 }
@@ -209,5 +244,20 @@ mod tests {
             bmp.rgba().chunks_exact(4).any(|px| px[3] > 0),
             "extracted icon should have visible pixels"
         );
+    }
+
+    #[test]
+    fn icon_cache_evicts_least_recently_used_entry() {
+        let mut cache = IconCache::with_max_entries(2);
+        cache.insert_entry("a.exe".into(), None);
+        cache.insert_entry("b.exe".into(), None);
+        // Touch a.exe so b.exe becomes least recently used.
+        let _ = cache.get_or_load("A.EXE");
+        cache.insert_entry("c.exe".into(), None);
+
+        assert_eq!(cache.cache.len(), 2);
+        assert!(cache.cache.contains_key("a.exe"));
+        assert!(cache.cache.contains_key("c.exe"));
+        assert!(!cache.cache.contains_key("b.exe"));
     }
 }

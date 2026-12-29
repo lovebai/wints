@@ -12,7 +12,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use cpui::{
     Align, App, AppControl, Appearance, Bitmap, Color, IconName, Key, Locale, Options, Response,
@@ -85,6 +85,7 @@ struct TaskManagerApp {
     window_size: (f32, f32),
     column_widths: Vec<f32>,
     last_saved_widths: Vec<f32>,
+    pending_widths_save_at: Option<Instant>,
     selected_target: Option<SelectedTarget>,
     pending_confirm: Option<PendingConfirm>,
     details_modal: Option<ProcessDetailsModal>,
@@ -112,6 +113,7 @@ impl TaskManagerApp {
             window_size: saved.window_size,
             column_widths: saved.column_widths,
             last_saved_widths,
+            pending_widths_save_at: None,
             selected_target: None,
             pending_confirm: None,
             details_modal: None,
@@ -121,7 +123,8 @@ impl TaskManagerApp {
         }
     }
 
-    fn persist_settings(&self) {
+    fn persist_settings(&mut self) {
+        self.pending_widths_save_at = None;
         let s = Settings {
             refresh_interval_ms: self.refresh_interval_ms,
             sort: self.sort,
@@ -253,6 +256,9 @@ impl TaskManagerApp {
             &self.expanded_groups,
             self.sort,
         );
+        if self.selected_target.is_some() && self.selected_row().is_none() {
+            self.selected_target = None;
+        }
         self.last_search = self.search.clone();
         self.last_only_efficiency = self.only_efficiency;
         self.dirty_view = false;
@@ -750,6 +756,11 @@ impl TaskManagerApp {
         }
         if self.column_widths != self.last_saved_widths {
             self.last_saved_widths = self.column_widths.clone();
+            self.pending_widths_save_at = Some(Instant::now() + Duration::from_millis(400));
+        }
+        if let Some(deadline) = self.pending_widths_save_at
+            && Instant::now() >= deadline
+        {
             self.persist_settings();
         }
         if let Some(i) = table.activated() {
@@ -1196,6 +1207,8 @@ impl TaskManagerApp {
                     }
                 },
             }
+        } else if !ui.is_dialog_open("confirm_end") {
+            self.pending_confirm = None;
         }
     }
 
@@ -1281,6 +1294,9 @@ impl TaskManagerApp {
                 });
             });
         });
+        if !ui.is_dialog_open("proc_details") {
+            self.details_modal = None;
+        }
     }
 
     fn render_status_bar(&self, ui: &mut Ui<'_>) {

@@ -246,13 +246,22 @@ pub fn query_command_line(pid: u32) -> Option<String> {
             return None;
         }
 
-        let us = &*(buf.as_ptr() as *const UnicodeString);
+        let us = std::ptr::read_unaligned(buf.as_ptr() as *const UnicodeString);
         let len_u16 = (us.length / 2) as usize;
         if len_u16 == 0 || us.buffer.is_null() {
             return None;
         }
-        let slice = std::slice::from_raw_parts(us.buffer, len_u16);
-        let text = String::from_utf16_lossy(slice).trim().to_string();
+        let buf_start = buf.as_ptr() as usize;
+        let ptr_addr = us.buffer as usize;
+        let offset = ptr_addr.checked_sub(buf_start)?;
+        let byte_len = len_u16.checked_mul(2)?;
+        let end = offset.checked_add(byte_len)?;
+        let bytes = buf.get(offset..end)?;
+        let utf16: Vec<u16> = bytes
+            .chunks_exact(2)
+            .map(|c| u16::from_ne_bytes([c[0], c[1]]))
+            .collect();
+        let text = String::from_utf16_lossy(&utf16).trim().to_string();
         (!text.is_empty()).then_some(text)
     }
 }
@@ -438,6 +447,11 @@ pub fn set_efficiency_mode(pid: u32, enable: bool) -> Result<(), String> {
     Ok(())
 }
 
+fn format_explorer_select_arg(exe_path: &str) -> String {
+    let sanitized = exe_path.replace('"', "");
+    format!("/select,\"{sanitized}\"")
+}
+
 /// Open Windows Explorer and select the process executable file.
 pub fn open_file_location(exe_path: &str) -> Result<(), String> {
     let path = Path::new(exe_path);
@@ -445,7 +459,7 @@ pub fn open_file_location(exe_path: &str) -> Result<(), String> {
         return Err("Executable file path does not exist or is inaccessible".to_string());
     }
     Command::new("explorer.exe")
-        .arg(format!("/select,{exe_path}"))
+        .raw_arg(format_explorer_select_arg(exe_path))
         .creation_flags(CREATE_NO_WINDOW)
         .spawn()
         .map_err(|e| format!("Failed to open Explorer: {e}"))?;
@@ -515,5 +529,17 @@ mod tests {
         let cmdline = query_command_line(pid).expect("current process should have a command line");
         assert!(!cmdline.is_empty());
         assert!(get_process_priority(pid).is_some());
+    }
+
+    #[test]
+    fn formats_explorer_select_arg_with_special_chars() {
+        assert_eq!(
+            format_explorer_select_arg(r"C:\Apps\a, b & (1)\app.exe"),
+            r#"/select,"C:\Apps\a, b & (1)\app.exe""#
+        );
+        assert_eq!(
+            format_explorer_select_arg("C:\\bad\"quote\\app.exe"),
+            r#"/select,"C:\badquote\app.exe""#
+        );
     }
 }
