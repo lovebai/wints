@@ -13,8 +13,8 @@ use std::thread;
 use std::time::Duration;
 
 use cpui::{
-    Align, App, AppControl, Color, IconName, Locale, Options, Scrollbar, Sort, Style, TableColumn,
-    Ui, Waker,
+    Align, App, AppControl, Bitmap, Color, IconName, Locale, Options, Scrollbar, Sort, Style,
+    TableColumn, Ui, Waker,
 };
 
 use crate::model::{
@@ -830,10 +830,13 @@ impl App for TaskManagerApp {
 }
 
 fn main() -> Result<(), cpui::Error> {
-    let options = Options::new("WinTS 进程管理器")
+    let mut options = Options::new("WinTS 进程管理器")
         .size(1160, 740)
         .min_size(820, 480)
         .centered()
         .locale(Locale::zh_cn());
+    if let Ok(icon) = Bitmap::from_png(include_bytes!("../assets/icon.png")) {
+        options = options.icon(icon);
+    }
     cpui::run(options, TaskManagerApp::new())
 }
