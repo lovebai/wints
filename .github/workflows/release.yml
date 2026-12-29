@@ -106,3 +106,31 @@ jobs:
             dist/SHA256SUMS.txt `
             --title "WinTS $tag" `
             --generate-notes
+
+      - name: Update Scoop bucket manifest
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $tag = "${{ steps.meta.outputs.tag }}"
+          $version = $tag.TrimStart('v')
+          $zipHash = (Get-FileHash "dist/wints-windows-x86_64.zip" -Algorithm SHA256).Hash.ToLower()
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git fetch origin main
+          git checkout -B main origin/main
+
+          $manifestPath = "bucket/wints.json"
+          $manifest = Get-Content $manifestPath -Raw | ConvertFrom-Json
+          $manifest.version = $version
+          $manifest.architecture.'64bit'.url = "https://github.com/${{ github.repository }}/releases/download/$tag/wints-windows-x86_64.zip"
+          $manifest.architecture.'64bit'.hash = $zipHash
+          $manifest | ConvertTo-Json -Depth 10 | Set-Content -Path $manifestPath -Encoding utf8
+
+          git add $manifestPath
+          if (git diff --cached --quiet) {
+            Write-Host "Scoop manifest already up to date."
+          } else {
+            git commit -m "chore(scoop): bump wints to $version"
+            git push origin main
+          }

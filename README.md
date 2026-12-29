@@ -40,9 +40,18 @@
 | `→` / `←` | Expand / collapse selected process group |
 | `Enter` / Double-click | Toggle group or open executable location |
 
-## Download
+## Install
 
-Grab the latest standalone `wints-windows-x86_64.exe` or `.zip` from [GitHub Releases](../../releases).
+### Scoop (Recommended)
+
+```powershell
+scoop bucket add wints https://github.com/lovebai/wints
+scoop install wints/wints
+```
+
+### Direct Download
+
+Grab the latest standalone `wints-windows-x86_64.exe` or `.zip` from [GitHub Releases](https://github.com/lovebai/wints/releases).
 
 ## Build from Source
 
