@@ -10,11 +10,12 @@ use windows_sys::Win32::Security::{
     GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation,
 };
 use windows_sys::Win32::System::Threading::{
-    GetCurrentProcess, IDLE_PRIORITY_CLASS, NORMAL_PRIORITY_CLASS, OpenProcess, OpenProcessToken,
+    ABOVE_NORMAL_PRIORITY_CLASS, BELOW_NORMAL_PRIORITY_CLASS, GetCurrentProcess, GetPriorityClass,
+    HIGH_PRIORITY_CLASS, IDLE_PRIORITY_CLASS, NORMAL_PRIORITY_CLASS, OpenProcess, OpenProcessToken,
     PROCESS_POWER_THROTTLING_CURRENT_VERSION, PROCESS_POWER_THROTTLING_EXECUTION_SPEED,
     PROCESS_POWER_THROTTLING_STATE, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SET_INFORMATION,
-    PROCESS_TERMINATE, ProcessPowerThrottling, SetPriorityClass, SetProcessInformation,
-    TerminateProcess,
+    PROCESS_SUSPEND_RESUME, PROCESS_TERMINATE, ProcessPowerThrottling, SetPriorityClass,
+    SetProcessInformation, TerminateProcess,
 };
 use windows_sys::Win32::UI::Shell::{
     SEE_MASK_INVOKEIDLIST, SHELLEXECUTEINFOW, ShellExecuteExW, ShellExecuteW,
@@ -24,6 +25,80 @@ use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 use crate::model::ProcessInfo;
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+const PROCESS_COMMAND_LINE_INFORMATION: u32 = 60;
+const STATUS_INFO_LENGTH_MISMATCH: i32 = 0xC0000004u32 as i32;
+const STATUS_BUFFER_TOO_SMALL: i32 = 0xC0000023u32 as i32;
+
+#[repr(C)]
+struct UnicodeString {
+    length: u16,
+    maximum_length: u16,
+    buffer: *mut u16,
+}
+
+#[link(name = "ntdll")]
+unsafe extern "system" {
+    fn NtSuspendProcess(process_handle: HANDLE) -> i32;
+    fn NtResumeProcess(process_handle: HANDLE) -> i32;
+    fn NtQueryInformationProcess(
+        process_handle: HANDLE,
+        process_information_class: u32,
+        process_information: *mut u8,
+        process_information_length: u32,
+        return_length: *mut u32,
+    ) -> i32;
+}
+
+/// Windows process scheduling priority levels exposed in the context menu.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProcessPriority {
+    High,
+    AboveNormal,
+    Normal,
+    BelowNormal,
+    Low,
+}
+
+impl ProcessPriority {
+    pub const ALL: [ProcessPriority; 5] = [
+        ProcessPriority::High,
+        ProcessPriority::AboveNormal,
+        ProcessPriority::Normal,
+        ProcessPriority::BelowNormal,
+        ProcessPriority::Low,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            ProcessPriority::High => "高",
+            ProcessPriority::AboveNormal => "高于正常",
+            ProcessPriority::Normal => "正常",
+            ProcessPriority::BelowNormal => "低于正常",
+            ProcessPriority::Low => "低",
+        }
+    }
+
+    pub fn to_win32(self) -> u32 {
+        match self {
+            ProcessPriority::High => HIGH_PRIORITY_CLASS,
+            ProcessPriority::AboveNormal => ABOVE_NORMAL_PRIORITY_CLASS,
+            ProcessPriority::Normal => NORMAL_PRIORITY_CLASS,
+            ProcessPriority::BelowNormal => BELOW_NORMAL_PRIORITY_CLASS,
+            ProcessPriority::Low => IDLE_PRIORITY_CLASS,
+        }
+    }
+
+    pub fn from_win32(raw: u32) -> Option<Self> {
+        match raw {
+            HIGH_PRIORITY_CLASS => Some(ProcessPriority::High),
+            ABOVE_NORMAL_PRIORITY_CLASS => Some(ProcessPriority::AboveNormal),
+            NORMAL_PRIORITY_CLASS => Some(ProcessPriority::Normal),
+            BELOW_NORMAL_PRIORITY_CLASS => Some(ProcessPriority::BelowNormal),
+            IDLE_PRIORITY_CLASS => Some(ProcessPriority::Low),
+            _ => None,
+        }
+    }
+}
 
 fn to_wide_null(s: &str) -> Vec<u16> {
     OsStr::new(s)
@@ -51,6 +126,164 @@ pub fn is_elevated() -> bool {
         CloseHandle(token);
         ok != 0 && elevation.TokenIsElevated != 0
     }
+}
+
+/// Query the current priority class of a process.
+pub fn get_process_priority(pid: u32) -> Option<ProcessPriority> {
+    if pid == 0 || pid == 4 {
+        return None;
+    }
+    unsafe {
+        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if handle.is_null() {
+            return None;
+        }
+        let raw = GetPriorityClass(handle);
+        CloseHandle(handle);
+        ProcessPriority::from_win32(raw)
+    }
+}
+
+/// Set the scheduling priority class of a process.
+pub fn set_process_priority(pid: u32, priority: ProcessPriority) -> Result<(), String> {
+    if pid == 0 || pid == 4 {
+        return Err("无法修改系统核心进程的优先级".to_string());
+    }
+    unsafe {
+        let handle = OpenProcess(PROCESS_SET_INFORMATION, 0, pid);
+        if handle.is_null() {
+            let err = GetLastError();
+            return Err(format_win32_error("无法修改优先级", err));
+        }
+        let ok = SetPriorityClass(handle, priority.to_win32());
+        let err = GetLastError();
+        CloseHandle(handle);
+        if ok == 0 {
+            return Err(format_win32_error("设置优先级失败", err));
+        }
+    }
+    Ok(())
+}
+
+/// Suspend all threads of a process.
+pub fn suspend_process(pid: u32) -> Result<(), String> {
+    if pid == 0 || pid == 4 {
+        return Err("无法挂起系统核心进程".to_string());
+    }
+    if pid == std::process::id() {
+        return Err("不能挂起进程管理器自身".to_string());
+    }
+    unsafe {
+        let handle = OpenProcess(PROCESS_SUSPEND_RESUME, 0, pid);
+        if handle.is_null() {
+            let err = GetLastError();
+            return Err(format_win32_error("无法挂起进程", err));
+        }
+        let status = NtSuspendProcess(handle);
+        CloseHandle(handle);
+        if status != 0 {
+            return Err(format!("挂起进程失败（NTSTATUS 0x{:08X}）", status as u32));
+        }
+    }
+    Ok(())
+}
+
+/// Resume all threads of a suspended process.
+pub fn resume_process(pid: u32) -> Result<(), String> {
+    if pid == 0 || pid == 4 {
+        return Err("无法操作系统核心进程".to_string());
+    }
+    unsafe {
+        let handle = OpenProcess(PROCESS_SUSPEND_RESUME, 0, pid);
+        if handle.is_null() {
+            let err = GetLastError();
+            return Err(format_win32_error("无法恢复进程", err));
+        }
+        let status = NtResumeProcess(handle);
+        CloseHandle(handle);
+        if status != 0 {
+            return Err(format!("恢复进程失败（NTSTATUS 0x{:08X}）", status as u32));
+        }
+    }
+    Ok(())
+}
+
+/// Query a process's command line via `NtQueryInformationProcess(ProcessCommandLineInformation)`.
+pub fn query_command_line(pid: u32) -> Option<String> {
+    if pid == 0 || pid == 4 {
+        return None;
+    }
+    unsafe {
+        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if handle.is_null() {
+            return None;
+        }
+
+        let mut buf = vec![0u8; 2048];
+        let mut return_len: u32 = 0;
+        let mut status = NtQueryInformationProcess(
+            handle,
+            PROCESS_COMMAND_LINE_INFORMATION,
+            buf.as_mut_ptr(),
+            buf.len() as u32,
+            &mut return_len,
+        );
+        if (status == STATUS_INFO_LENGTH_MISMATCH || status == STATUS_BUFFER_TOO_SMALL)
+            && return_len > 0
+        {
+            buf.resize(return_len as usize + 64, 0);
+            status = NtQueryInformationProcess(
+                handle,
+                PROCESS_COMMAND_LINE_INFORMATION,
+                buf.as_mut_ptr(),
+                buf.len() as u32,
+                &mut return_len,
+            );
+        }
+        CloseHandle(handle);
+
+        if status != 0 || buf.len() < std::mem::size_of::<UnicodeString>() {
+            return None;
+        }
+
+        let us = &*(buf.as_ptr() as *const UnicodeString);
+        let len_u16 = (us.length / 2) as usize;
+        if len_u16 == 0 || us.buffer.is_null() {
+            return None;
+        }
+        let slice = std::slice::from_raw_parts(us.buffer, len_u16);
+        let text = String::from_utf16_lossy(slice).trim().to_string();
+        (!text.is_empty()).then_some(text)
+    }
+}
+
+/// Search for a process name in the default web browser.
+pub fn search_process_online(name: &str) -> Result<(), String> {
+    let mut encoded = String::with_capacity(name.len() * 3);
+    for b in name.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+            encoded.push(b as char);
+        } else {
+            encoded.push_str(&format!("%{b:02X}"));
+        }
+    }
+    let url = format!("https://www.bing.com/search?q={encoded}+windows+process");
+    let verb = to_wide_null("open");
+    let target = to_wide_null(&url);
+    unsafe {
+        let res = ShellExecuteW(
+            std::ptr::null_mut(),
+            verb.as_ptr(),
+            target.as_ptr(),
+            std::ptr::null(),
+            std::ptr::null(),
+            SW_SHOWNORMAL,
+        ) as isize;
+        if res <= 32 {
+            return Err("无法打开默认浏览器".to_string());
+        }
+    }
+    Ok(())
 }
 
 /// Terminate a single process by PID.
@@ -235,5 +468,18 @@ fn format_win32_error(prefix: &str, code: u32) -> String {
         5 => format!("{prefix}：权限不足（建议以管理员身份运行）"),
         87 => format!("{prefix}：进程已退出或参数无效"),
         _ => format!("{prefix}（错误码 {code}）"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn queries_current_process_command_line_and_priority() {
+        let pid = std::process::id();
+        let cmdline = query_command_line(pid).expect("current process should have a command line");
+        assert!(!cmdline.is_empty());
+        assert!(get_process_priority(pid).is_some());
     }
 }

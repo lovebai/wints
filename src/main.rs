@@ -14,16 +14,17 @@ use std::thread;
 use std::time::Duration;
 
 use cpui::{
-    Align, App, AppControl, Bitmap, Color, IconName, Locale, Options, Scrollbar, Sort, Style,
-    TableColumn, Ui, Waker, Window,
+    Align, App, AppControl, Appearance, Bitmap, Color, IconName, Key, Locale, Options, Response,
+    Scrollbar, Shortcut, Sort, Style, TableColumn, Ui, Waker, Window,
 };
 
+use crate::actions::ProcessPriority;
 use crate::model::{
     EfficiencyMode, ProcessInfo, SnapshotData, cmp_process_by_column, format_cpu, format_memory,
     format_network, format_rate,
 };
 use crate::monitor::ProcessMonitor;
-use crate::settings::{REFRESH_OPTIONS, Settings};
+use crate::settings::{APPEARANCE_OPTIONS, REFRESH_OPTIONS, Settings};
 use crate::single_instance::SingleInstanceGuard;
 
 const WINDOW_TITLE: &str = "WinTS 进程管理器";
@@ -48,6 +49,18 @@ enum PendingConfirm {
     EndProcessTree { pid: u32, name: String },
 }
 
+#[derive(Debug, Clone)]
+struct ProcessDetailsModal {
+    name: String,
+    pid: u32,
+    parent_pid: u32,
+    threads: u32,
+    handles: u32,
+    priority: Option<ProcessPriority>,
+    exe_path: Option<String>,
+    command_line: Option<String>,
+}
+
 struct TaskManagerApp {
     collector: Option<CollectorHandle>,
     snapshot: SnapshotData,
@@ -56,12 +69,14 @@ struct TaskManagerApp {
     only_efficiency: bool,
     paused: bool,
     refresh_interval_ms: u64,
+    appearance: Appearance,
     sort: Option<Sort>,
     window_size: (f32, f32),
     column_widths: Vec<f32>,
     last_saved_widths: Vec<f32>,
     selected_pid: Option<u32>,
     pending_confirm: Option<PendingConfirm>,
+    details_modal: Option<ProcessDetailsModal>,
     last_search: String,
     last_only_efficiency: bool,
     dirty_view: bool,
@@ -78,12 +93,14 @@ impl TaskManagerApp {
             only_efficiency: false,
             paused: false,
             refresh_interval_ms: saved.refresh_interval_ms,
+            appearance: saved.appearance,
             sort: saved.sort,
             window_size: saved.window_size,
             column_widths: saved.column_widths,
             last_saved_widths,
             selected_pid: None,
             pending_confirm: None,
+            details_modal: None,
             last_search: String::new(),
             last_only_efficiency: false,
             dirty_view: true,
@@ -96,6 +113,7 @@ impl TaskManagerApp {
             sort: self.sort,
             window_size: self.window_size,
             column_widths: self.column_widths.clone(),
+            appearance: self.appearance,
         };
         let _ = s.save();
     }
@@ -295,17 +313,21 @@ impl TaskManagerApp {
         });
     }
 
-    fn render_toolbar(&mut self, ui: &mut Ui<'_>) {
+    fn render_toolbar(&mut self, ui: &mut Ui<'_>) -> Response {
         let selected_proc = self.selected_process().cloned();
         let is_elevated = self.snapshot.summary.is_elevated;
         let eff_count = self.snapshot.summary.efficiency_count;
 
+        let mut search_resp = None;
         ui.row().w_fill().gap(8).items_center().children(|ui| {
-            ui.text_input(&mut self.search)
+            let resp = ui
+                .text_input(&mut self.search)
                 .icon(IconName::Search)
                 .clearable()
-                .placeholder("搜索进程名称、PID 或路径...")
-                .w(280);
+                .placeholder("搜索进程名称、PID 或路径... (Ctrl+F)")
+                .w(260)
+                .response();
+            search_resp = Some(resp);
 
             if ui
                 .button(format!("效率模式 ({eff_count})"))
@@ -338,6 +360,7 @@ impl TaskManagerApp {
                 .button("刷新")
                 .icon(IconName::Refresh)
                 .outline()
+                .tooltip("立即刷新 (F5)")
                 .clicked()
             {
                 self.request_refresh();
@@ -345,16 +368,25 @@ impl TaskManagerApp {
 
             if ui
                 .select(&mut self.refresh_interval_ms, &REFRESH_OPTIONS)
-                .w(116)
+                .w(112)
                 .changed()
             {
                 let ms = self.refresh_interval_ms;
                 self.set_refresh_interval(ms);
             }
 
+            if ui
+                .select(&mut self.appearance, &APPEARANCE_OPTIONS)
+                .w(112)
+                .changed()
+            {
+                ui.set_appearance(self.appearance);
+                self.persist_settings();
+            }
+
             if !is_elevated
                 && ui
-                    .button("管理员模式")
+                    .button("管理员")
                     .icon(IconName::Shield)
                     .outline()
                     .tooltip("以管理员身份重启，以解锁完整网络速率统计与高权限进程操作")
@@ -375,6 +407,7 @@ impl TaskManagerApp {
                     .button("结束任务")
                     .icon(IconName::Close)
                     .danger()
+                    .tooltip("结束选中进程 (Delete)")
                     .clicked()
                 {
                     self.pending_confirm = Some(PendingConfirm::EndProcess {
@@ -390,6 +423,7 @@ impl TaskManagerApp {
                     .disabled(true);
             }
         });
+        search_resp.expect("search input rendered")
     }
 
     fn render_table(&mut self, ui: &mut Ui<'_>) {
@@ -608,9 +642,90 @@ impl TaskManagerApp {
                     }
                 }
 
+                let cur_prio = actions::get_process_priority(proc.pid);
+                ui.submenu("设置优先级")
+                    .icon(IconName::Zap)
+                    .disabled(proc.pid == 4)
+                    .children(|ui| {
+                        for prio in ProcessPriority::ALL {
+                            if ui
+                                .menu_item(prio.label())
+                                .checked(cur_prio == Some(prio))
+                                .clicked()
+                            {
+                                match actions::set_process_priority(proc.pid, prio) {
+                                    Ok(()) => {
+                                        ui.toast(format!("优先级已设为「{}」", prio.label()))
+                                            .description(format!("{} (PID {})", proc.name, proc.pid))
+                                            .success();
+                                        self.request_refresh();
+                                    }
+                                    Err(e) => {
+                                        ui.toast("设置优先级失败").description(e).danger();
+                                    }
+                                }
+                            }
+                        }
+                    });
+
+                if ui
+                    .menu_item("挂起进程")
+                    .icon(IconName::Pause)
+                    .disabled(proc.pid == 4)
+                    .clicked()
+                {
+                    match actions::suspend_process(proc.pid) {
+                        Ok(()) => {
+                            ui.toast("已挂起进程")
+                                .description(format!("{} (PID {})", proc.name, proc.pid))
+                                .warning();
+                        }
+                        Err(e) => {
+                            ui.toast("挂起进程失败").description(e).danger();
+                        }
+                    }
+                }
+
+                if ui
+                    .menu_item("恢复进程")
+                    .icon(IconName::Play)
+                    .disabled(proc.pid == 4)
+                    .clicked()
+                {
+                    match actions::resume_process(proc.pid) {
+                        Ok(()) => {
+                            ui.toast("已恢复进程")
+                                .description(format!("{} (PID {})", proc.name, proc.pid))
+                                .success();
+                        }
+                        Err(e) => {
+                            ui.toast("恢复进程失败").description(e).danger();
+                        }
+                    }
+                }
+
                 ui.menu_separator();
 
                 let has_path = proc.exe_path.is_some();
+                if ui
+                    .menu_item("查看详情 / 命令行")
+                    .icon(IconName::Terminal)
+                    .clicked()
+                {
+                    let cmdline = actions::query_command_line(proc.pid);
+                    self.details_modal = Some(ProcessDetailsModal {
+                        name: proc.name.clone(),
+                        pid: proc.pid,
+                        parent_pid: proc.parent_pid,
+                        threads: proc.threads,
+                        handles: proc.handles,
+                        priority: cur_prio,
+                        exe_path: proc.exe_path.clone(),
+                        command_line: cmdline,
+                    });
+                    ui.open_dialog("proc_details");
+                }
+
                 if ui
                     .menu_item("打开文件所在位置")
                     .icon(IconName::FolderOpen)
@@ -633,6 +748,15 @@ impl TaskManagerApp {
                     ui.toast("打开属性失败").description(e).danger();
                 }
 
+                if ui
+                    .menu_item("在线搜索进程")
+                    .icon(IconName::Globe)
+                    .clicked()
+                    && let Err(e) = actions::search_process_online(&proc.name)
+                {
+                    ui.toast("打开浏览器失败").description(e).danger();
+                }
+
                 ui.menu_separator();
 
                 if ui.menu_item("复制进程名").icon(IconName::Copy).clicked() {
@@ -644,6 +768,21 @@ impl TaskManagerApp {
                     let pid_str = proc.pid.to_string();
                     ui.copy_text(&pid_str);
                     ui.toast("已复制 PID").description(&pid_str);
+                }
+
+                if ui
+                    .menu_item("复制命令行")
+                    .icon(IconName::Copy)
+                    .clicked()
+                {
+                    if let Some(cmd) = actions::query_command_line(proc.pid) {
+                        ui.copy_text(&cmd);
+                        ui.toast("已复制命令行").description(cmd);
+                    } else {
+                        ui.toast("无法获取命令行")
+                            .description("该进程无命令行信息或权限不足")
+                            .warning();
+                    }
                 }
 
                 if ui
@@ -722,6 +861,81 @@ impl TaskManagerApp {
                 }
             }
         }
+    }
+
+    fn render_details_dialog(&mut self, ui: &mut Ui<'_>) {
+        let Some(detail) = self.details_modal.clone() else {
+            return;
+        };
+        let title = format!("进程详情 — {}", detail.name);
+        let theme = ui.theme();
+        ui.dialog("proc_details").title(title).children(|ui| {
+            ui.column().w_fill().gap(10).children(|ui| {
+                ui.row().w_fill().gap(16).children(|ui| {
+                    ui.text(format!("PID: {}", detail.pid)).mono().text_sm();
+                    ui.text(format!("父 PID: {}", detail.parent_pid))
+                        .mono()
+                        .text_sm()
+                        .muted();
+                    ui.text(format!("线程: {}", detail.threads))
+                        .text_sm()
+                        .muted();
+                    ui.text(format!("句柄: {}", detail.handles))
+                        .text_sm()
+                        .muted();
+                    if let Some(prio) = detail.priority {
+                        ui.badge(format!("优先级: {}", prio.label()));
+                    }
+                });
+
+                ui.text("可执行文件路径").text_sm().muted();
+                ui.container(
+                    Style::column()
+                        .w_fill()
+                        .p(8)
+                        .bg(theme.muted)
+                        .rounded(theme.radius_sm),
+                )
+                .children(|ui| {
+                    ui.text(detail.exe_path.as_deref().unwrap_or("无路径信息或权限不足"))
+                        .mono()
+                        .text_sm()
+                        .selectable();
+                });
+
+                ui.text("命令行参数").text_sm().muted();
+                ui.container(
+                    Style::column()
+                        .w_fill()
+                        .p(8)
+                        .bg(theme.muted)
+                        .rounded(theme.radius_sm),
+                )
+                .children(|ui| {
+                    ui.text(
+                        detail
+                            .command_line
+                            .as_deref()
+                            .unwrap_or("无法读取命令行（可能需要管理员权限）"),
+                    )
+                    .mono()
+                    .text_sm()
+                    .selectable();
+                });
+
+                ui.row().w_fill().gap(8).justify_end().children(|ui| {
+                    if let Some(cmd) = &detail.command_line
+                        && ui.button("复制命令行").icon(IconName::Copy).outline().clicked()
+                    {
+                        ui.copy_text(cmd);
+                        ui.toast("已复制命令行").success();
+                    }
+                    if ui.button("关闭").primary().clicked() {
+                        ui.close_dialog("proc_details");
+                    }
+                });
+            });
+        });
     }
 
     fn render_status_bar(&self, ui: &mut Ui<'_>) {
@@ -841,14 +1055,39 @@ impl App for TaskManagerApp {
             self.rebuild_view();
         }
 
+        let mut search_resp = None;
         ui.column().fill().p(12).gap(10).children(|ui| {
             self.render_summary_bar(ui);
-            self.render_toolbar(ui);
+            search_resp = Some(self.render_toolbar(ui));
             self.render_table(ui);
             self.render_status_bar(ui);
         });
 
+        if let Some(search_resp) = search_resp {
+            if ui.shortcut_pressed(Shortcut::command('f')) {
+                ui.focus(&search_resp);
+            }
+            if ui.key_pressed(Key::F5) {
+                self.request_refresh();
+            }
+            if ui.key_pressed(Key::Escape) && !self.search.is_empty() {
+                self.search.clear();
+                self.dirty_view = true;
+            }
+            if ui.key_pressed(Key::Delete)
+                && !search_resp.focused()
+                && let Some(proc) = self.selected_process().cloned()
+            {
+                self.pending_confirm = Some(PendingConfirm::EndProcess {
+                    pid: proc.pid,
+                    name: proc.name,
+                });
+                ui.open_dialog("confirm_end");
+            }
+        }
+
         self.render_confirm_dialog(ui);
+        self.render_details_dialog(ui);
     }
 }
 
@@ -863,6 +1102,7 @@ fn main() -> Result<(), cpui::Error> {
         .size(w, h)
         .min_size(820, 480)
         .centered()
+        .appearance(saved.appearance)
         .locale(Locale::zh_cn());
     if let Ok(icon) = Bitmap::from_png(include_bytes!("../assets/icon.png")) {
         options = options.icon(icon);

@@ -1,7 +1,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use cpui::{Sort, SortDirection};
+use cpui::{Appearance, Sort, SortDirection};
 
 /// Available refresh intervals in milliseconds.
 pub const REFRESH_OPTIONS: [(u64, &str); 5] = [
@@ -10,6 +10,13 @@ pub const REFRESH_OPTIONS: [(u64, &str); 5] = [
     (3000, "刷新: 3秒"),
     (5000, "刷新: 5秒"),
     (10000, "刷新: 10秒"),
+];
+
+/// Available appearance themes.
+pub const APPEARANCE_OPTIONS: [(Appearance, &str); 3] = [
+    (Appearance::System, "主题: 系统"),
+    (Appearance::Light, "主题: 浅色"),
+    (Appearance::Dark, "主题: 深色"),
 ];
 
 pub const DEFAULT_REFRESH_MS: u64 = 2000;
@@ -27,6 +34,7 @@ pub struct Settings {
     pub sort: Option<Sort>,
     pub window_size: (f32, f32),
     pub column_widths: Vec<f32>,
+    pub appearance: Appearance,
 }
 
 impl Default for Settings {
@@ -36,6 +44,7 @@ impl Default for Settings {
             sort: Some(Sort::descending(2)), // Default: CPU descending
             window_size: DEFAULT_WINDOW_SIZE,
             column_widths: Vec::new(),
+            appearance: Appearance::System,
         }
     }
 }
@@ -98,14 +107,20 @@ impl Settings {
         } else {
             String::new()
         };
+        let appearance_str = match self.appearance {
+            Appearance::System => "system",
+            Appearance::Light => "light",
+            Appearance::Dark => "dark",
+        };
         format!(
-            "refresh_interval_ms={}\nsort_column={}\nsort_direction={}\nwindow_width={:.0}\nwindow_height={:.0}\ncolumn_widths={}\n",
+            "refresh_interval_ms={}\nsort_column={}\nsort_direction={}\nwindow_width={:.0}\nwindow_height={:.0}\ncolumn_widths={}\nappearance={}\n",
             self.refresh_interval_ms,
             col_str,
             dir_str,
             self.window_size.0.clamp(MIN_WINDOW_W, MAX_WINDOW_W),
             self.window_size.1.clamp(MIN_WINDOW_H, MAX_WINDOW_H),
             widths_str,
+            appearance_str,
         )
     }
 
@@ -146,7 +161,13 @@ impl Settings {
                 "sort_direction" => match val.to_ascii_lowercase().as_str() {
                     "asc" => sort_dir = Some(SortDirection::Ascending),
                     "desc" => sort_dir = Some(SortDirection::Descending),
+                    "appearance" => match val.to_ascii_lowercase().as_str() {
+                    "system" => settings.appearance = Appearance::System,
+                    "light" => settings.appearance = Appearance::Light,
+                    "dark" => settings.appearance = Appearance::Dark,
                     _ => {}
+                },
+                _ => {}
                 },
                 "window_width" => {
                     if let Ok(w) = val.parse::<f32>()
@@ -180,6 +201,12 @@ impl Settings {
                         }
                     }
                 }
+                "appearance" => match val.to_ascii_lowercase().as_str() {
+                    "system" => settings.appearance = Appearance::System,
+                    "light" => settings.appearance = Appearance::Light,
+                    "dark" => settings.appearance = Appearance::Dark,
+                    _ => {}
+                },
                 _ => {}
             }
         }
@@ -211,18 +238,21 @@ mod tests {
                 sort: Some(Sort::ascending(3)),
                 window_size: (1280.0, 800.0),
                 column_widths: vec![-1.0, 120.0, 90.0, 115.0, 110.0, 130.0, 85.0],
+                appearance: Appearance::Dark,
             },
             Settings {
                 refresh_interval_ms: 1000,
                 sort: Some(Sort::descending(0)),
                 window_size: (960.0, 640.0),
                 column_widths: Vec::new(),
+                appearance: Appearance::Light,
             },
             Settings {
                 refresh_interval_ms: 10000,
                 sort: None,
                 window_size: DEFAULT_WINDOW_SIZE,
                 column_widths: vec![260.0, 112.0, 88.0, 110.0, 112.0, 124.0, 82.0],
+                appearance: Appearance::System,
             },
         ];
 
