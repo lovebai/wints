@@ -5,6 +5,7 @@ mod icons;
 mod model;
 mod monitor;
 mod settings;
+mod single_instance;
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -14,7 +15,7 @@ use std::time::Duration;
 
 use cpui::{
     Align, App, AppControl, Bitmap, Color, IconName, Locale, Options, Scrollbar, Sort, Style,
-    TableColumn, Ui, Waker,
+    TableColumn, Ui, Waker, Window,
 };
 
 use crate::model::{
@@ -23,6 +24,9 @@ use crate::model::{
 };
 use crate::monitor::ProcessMonitor;
 use crate::settings::{REFRESH_OPTIONS, Settings};
+use crate::single_instance::SingleInstanceGuard;
+
+const WINDOW_TITLE: &str = "WinTS 进程管理器";
 
 struct CollectorHandle {
     rx: Receiver<SnapshotData>,
@@ -53,7 +57,9 @@ struct TaskManagerApp {
     paused: bool,
     refresh_interval_ms: u64,
     sort: Option<Sort>,
+    window_size: (f32, f32),
     column_widths: Vec<f32>,
+    last_saved_widths: Vec<f32>,
     selected_pid: Option<u32>,
     pending_confirm: Option<PendingConfirm>,
     last_search: String,
@@ -62,8 +68,8 @@ struct TaskManagerApp {
 }
 
 impl TaskManagerApp {
-    fn new() -> Self {
-        let saved = Settings::load();
+    fn new(saved: Settings) -> Self {
+        let last_saved_widths = saved.column_widths.clone();
         Self {
             collector: None,
             snapshot: SnapshotData::default(),
@@ -73,7 +79,9 @@ impl TaskManagerApp {
             paused: false,
             refresh_interval_ms: saved.refresh_interval_ms,
             sort: saved.sort,
-            column_widths: Vec::new(),
+            window_size: saved.window_size,
+            column_widths: saved.column_widths,
+            last_saved_widths,
             selected_pid: None,
             pending_confirm: None,
             last_search: String::new(),
@@ -86,6 +94,8 @@ impl TaskManagerApp {
         let s = Settings {
             refresh_interval_ms: self.refresh_interval_ms,
             sort: self.sort,
+            window_size: self.window_size,
+            column_widths: self.column_widths.clone(),
         };
         let _ = s.save();
     }
@@ -523,6 +533,10 @@ impl TaskManagerApp {
             self.dirty_view = true;
             self.persist_settings();
         }
+        if self.column_widths != self.last_saved_widths {
+            self.last_saved_widths = self.column_widths.clone();
+            self.persist_settings();
+        }
         if let Some(i) = table.activated()
             && let Some(p) = self.displayed.get(i)
             && let Some(path) = &p.exe_path
@@ -808,8 +822,17 @@ impl App for TaskManagerApp {
         }
     }
 
+    fn close_requested(&mut self, _window: Window) -> bool {
+        self.persist_settings();
+        true
+    }
+
     fn ui(&mut self, ui: &mut Ui<'_>) {
         self.ensure_collector(ui.waker());
+        let cur_size = ui.window_size();
+        if cur_size.0 >= 820.0 && cur_size.1 >= 480.0 {
+            self.window_size = cur_size;
+        }
 
         if self.search != self.last_search || self.only_efficiency != self.last_only_efficiency {
             self.dirty_view = true;
@@ -830,13 +853,19 @@ impl App for TaskManagerApp {
 }
 
 fn main() -> Result<(), cpui::Error> {
-    let mut options = Options::new("WinTS 进程管理器")
-        .size(1160, 740)
+    let Some(_instance_guard) = SingleInstanceGuard::acquire(WINDOW_TITLE) else {
+        return Ok(());
+    };
+
+    let saved = Settings::load();
+    let (w, h) = saved.window_size;
+    let mut options = Options::new(WINDOW_TITLE)
+        .size(w, h)
         .min_size(820, 480)
         .centered()
         .locale(Locale::zh_cn());
     if let Ok(icon) = Bitmap::from_png(include_bytes!("../assets/icon.png")) {
         options = options.icon(icon);
     }
-    cpui::run(options, TaskManagerApp::new())
+    cpui::run(options, TaskManagerApp::new(saved))
 }

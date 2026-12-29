@@ -13,13 +13,20 @@ pub const REFRESH_OPTIONS: [(u64, &str); 5] = [
 ];
 
 pub const DEFAULT_REFRESH_MS: u64 = 2000;
-const MAX_COLUMN_INDEX: usize = 6;
+pub const DEFAULT_WINDOW_SIZE: (f32, f32) = (1160.0, 740.0);
+const MIN_WINDOW_W: f32 = 820.0;
+const MIN_WINDOW_H: f32 = 480.0;
+const MAX_WINDOW_W: f32 = 3840.0;
+const MAX_WINDOW_H: f32 = 2160.0;
+const COLUMN_COUNT: usize = 7;
 
 /// Persisted user preferences for WinTS.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Settings {
     pub refresh_interval_ms: u64,
     pub sort: Option<Sort>,
+    pub window_size: (f32, f32),
+    pub column_widths: Vec<f32>,
 }
 
 impl Default for Settings {
@@ -27,6 +34,8 @@ impl Default for Settings {
         Self {
             refresh_interval_ms: DEFAULT_REFRESH_MS,
             sort: Some(Sort::descending(2)), // Default: CPU descending
+            window_size: DEFAULT_WINDOW_SIZE,
+            column_widths: Vec::new(),
         }
     }
 }
@@ -80,9 +89,23 @@ impl Settings {
             ),
             None => ("none".to_string(), "desc"),
         };
+        let widths_str = if self.column_widths.len() == COLUMN_COUNT {
+            self.column_widths
+                .iter()
+                .map(|w| format!("{w:.1}"))
+                .collect::<Vec<_>>()
+                .join(",")
+        } else {
+            String::new()
+        };
         format!(
-            "refresh_interval_ms={}\nsort_column={}\nsort_direction={}\n",
-            self.refresh_interval_ms, col_str, dir_str
+            "refresh_interval_ms={}\nsort_column={}\nsort_direction={}\nwindow_width={:.0}\nwindow_height={:.0}\ncolumn_widths={}\n",
+            self.refresh_interval_ms,
+            col_str,
+            dir_str,
+            self.window_size.0.clamp(MIN_WINDOW_W, MAX_WINDOW_W),
+            self.window_size.1.clamp(MIN_WINDOW_H, MAX_WINDOW_H),
+            widths_str,
         )
     }
 
@@ -90,6 +113,8 @@ impl Settings {
         let mut settings = Self::default();
         let mut sort_col: Option<Option<usize>> = None;
         let mut sort_dir: Option<SortDirection> = None;
+        let mut win_w: Option<f32> = None;
+        let mut win_h: Option<f32> = None;
 
         for line in input.lines() {
             let line = line.trim();
@@ -113,7 +138,7 @@ impl Settings {
                     if val.eq_ignore_ascii_case("none") {
                         sort_col = Some(None);
                     } else if let Ok(col) = val.parse::<usize>()
-                        && col <= MAX_COLUMN_INDEX
+                        && col < COLUMN_COUNT
                     {
                         sort_col = Some(Some(col));
                     }
@@ -123,6 +148,38 @@ impl Settings {
                     "desc" => sort_dir = Some(SortDirection::Descending),
                     _ => {}
                 },
+                "window_width" => {
+                    if let Ok(w) = val.parse::<f32>()
+                        && w.is_finite()
+                        && (MIN_WINDOW_W..=MAX_WINDOW_W).contains(&w)
+                    {
+                        win_w = Some(w);
+                    }
+                }
+                "window_height" => {
+                    if let Ok(h) = val.parse::<f32>()
+                        && h.is_finite()
+                        && (MIN_WINDOW_H..=MAX_WINDOW_H).contains(&h)
+                    {
+                        win_h = Some(h);
+                    }
+                }
+                "column_widths" => {
+                    if !val.is_empty() {
+                        let parsed: Option<Vec<f32>> = val
+                            .split(',')
+                            .map(|s| s.trim().parse::<f32>().ok())
+                            .collect();
+                        if let Some(widths) = parsed
+                            && widths.len() == COLUMN_COUNT
+                            && widths
+                                .iter()
+                                .all(|&w| w.is_finite() && (w < 0.0 || (40.0..=1200.0).contains(&w)))
+                        {
+                            settings.column_widths = widths;
+                        }
+                    }
+                }
                 _ => {}
             }
         }
@@ -132,6 +189,10 @@ impl Settings {
                 SortDirection::Ascending => Sort::ascending(col),
                 SortDirection::Descending => Sort::descending(col),
             });
+        }
+
+        if let (Some(w), Some(h)) = (win_w, win_h) {
+            settings.window_size = (w, h);
         }
 
         settings
@@ -148,14 +209,20 @@ mod tests {
             Settings {
                 refresh_interval_ms: 5000,
                 sort: Some(Sort::ascending(3)),
+                window_size: (1280.0, 800.0),
+                column_widths: vec![-1.0, 120.0, 90.0, 115.0, 110.0, 130.0, 85.0],
             },
             Settings {
                 refresh_interval_ms: 1000,
                 sort: Some(Sort::descending(0)),
+                window_size: (960.0, 640.0),
+                column_widths: Vec::new(),
             },
             Settings {
                 refresh_interval_ms: 10000,
                 sort: None,
+                window_size: DEFAULT_WINDOW_SIZE,
+                column_widths: vec![260.0, 112.0, 88.0, 110.0, 112.0, 124.0, 82.0],
             },
         ];
 
@@ -168,7 +235,9 @@ mod tests {
 
     #[test]
     fn invalid_values_fall_back_safely() {
-        let parsed = Settings::parse("refresh_interval_ms=999\nsort_column=99\nsort_direction=bad\n");
+        let parsed = Settings::parse(
+            "refresh_interval_ms=999\nsort_column=99\nsort_direction=bad\nwindow_width=100\nwindow_height=99999\ncolumn_widths=1,2\n",
+        );
         assert_eq!(parsed, Settings::default());
     }
 }
