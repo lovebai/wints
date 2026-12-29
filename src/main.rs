@@ -1,0 +1,791 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod actions;
+mod model;
+mod monitor;
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Receiver};
+use std::thread;
+use std::time::Duration;
+
+use cpui::{
+    Align, App, AppControl, Color, IconName, Locale, Options, Scrollbar, Sort, Style, TableColumn,
+    Ui, Waker,
+};
+
+use crate::model::{
+    EfficiencyMode, ProcessInfo, SnapshotData, cmp_process_by_column, format_cpu, format_memory,
+    format_network, format_rate,
+};
+use crate::monitor::ProcessMonitor;
+
+struct CollectorHandle {
+    rx: Receiver<SnapshotData>,
+    paused: Arc<AtomicBool>,
+    refresh_now: Arc<AtomicBool>,
+    stop: Arc<AtomicBool>,
+}
+
+impl Drop for CollectorHandle {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+    }
+}
+
+#[derive(Debug, Clone)]
+enum PendingConfirm {
+    EndProcess { pid: u32, name: String },
+    EndProcessTree { pid: u32, name: String },
+}
+
+struct TaskManagerApp {
+    collector: Option<CollectorHandle>,
+    snapshot: SnapshotData,
+    displayed: Vec<ProcessInfo>,
+    search: String,
+    only_efficiency: bool,
+    paused: bool,
+    sort: Option<Sort>,
+    column_widths: Vec<f32>,
+    selected_pid: Option<u32>,
+    pending_confirm: Option<PendingConfirm>,
+    last_search: String,
+    last_only_efficiency: bool,
+    dirty_view: bool,
+}
+
+impl TaskManagerApp {
+    fn new() -> Self {
+        Self {
+            collector: None,
+            snapshot: SnapshotData::default(),
+            displayed: Vec::new(),
+            search: String::new(),
+            only_efficiency: false,
+            paused: false,
+            sort: Some(Sort::descending(2)), // Default sort by CPU descending
+            column_widths: Vec::new(),
+            selected_pid: None,
+            pending_confirm: None,
+            last_search: String::new(),
+            last_only_efficiency: false,
+            dirty_view: true,
+        }
+    }
+
+    fn ensure_collector(&mut self, waker: Waker) {
+        if self.collector.is_some() {
+            return;
+        }
+        let (tx, rx) = mpsc::channel();
+        let paused = Arc::new(AtomicBool::new(self.paused));
+        let refresh_now = Arc::new(AtomicBool::new(true));
+        let stop = Arc::new(AtomicBool::new(false));
+
+        let paused_bg = Arc::clone(&paused);
+        let refresh_bg = Arc::clone(&refresh_now);
+        let stop_bg = Arc::clone(&stop);
+
+        thread::Builder::new()
+            .name("rtask-monitor".into())
+            .spawn(move || {
+                let mut monitor = ProcessMonitor::new();
+                // Prime baseline counters so the first visible sample has meaningful CPU/Disk deltas.
+                let first = monitor.sample();
+                let _ = tx.send(first);
+                waker.wake();
+
+                thread::sleep(Duration::from_millis(250));
+                if !stop_bg.load(Ordering::Relaxed) {
+                    let second = monitor.sample();
+                    let _ = tx.send(second);
+                    waker.wake();
+                }
+
+                let mut elapsed_ms = 0u64;
+                while !stop_bg.load(Ordering::Relaxed) {
+                    thread::sleep(Duration::from_millis(100));
+                    elapsed_ms += 100;
+
+                    let forced = refresh_bg.swap(false, Ordering::Relaxed);
+                    let is_paused = paused_bg.load(Ordering::Relaxed);
+
+                    if forced || (!is_paused && elapsed_ms >= 1000) {
+                        elapsed_ms = 0;
+                        let sample = monitor.sample();
+                        if tx.send(sample).is_err() {
+                            break;
+                        }
+                        waker.wake();
+                    }
+                }
+            })
+            .expect("failed to spawn process monitor thread");
+
+        self.collector = Some(CollectorHandle {
+            rx,
+            paused,
+            refresh_now,
+            stop,
+        });
+    }
+
+    fn request_refresh(&self) {
+        if let Some(c) = &self.collector {
+            c.refresh_now.store(true, Ordering::Relaxed);
+        }
+    }
+
+    fn set_paused(&mut self, paused: bool) {
+        self.paused = paused;
+        if let Some(c) = &self.collector {
+            c.paused.store(paused, Ordering::Relaxed);
+        }
+    }
+
+    fn rebuild_view(&mut self) {
+        let query = self.search.trim().to_lowercase();
+        let mut list: Vec<ProcessInfo> = self
+            .snapshot
+            .processes
+            .iter()
+            .filter(|p| {
+                if self.only_efficiency && p.efficiency != EfficiencyMode::Active {
+                    return false;
+                }
+                if query.is_empty() {
+                    return true;
+                }
+                if p.name_lower.contains(&query) {
+                    return true;
+                }
+                if p.pid.to_string().contains(&query) {
+                    return true;
+                }
+                if let Some(path) = &p.exe_path
+                    && path.to_lowercase().contains(&query)
+                {
+                    return true;
+                }
+                false
+            })
+            .cloned()
+            .collect();
+
+        if let Some(sort) = self.sort {
+            list.sort_by(|a, b| sort.order(cmp_process_by_column(a, b, sort.column)));
+        } else {
+            list.sort_by(|a, b| a.pid.cmp(&b.pid));
+        }
+
+        self.displayed = list;
+        self.last_search = self.search.clone();
+        self.last_only_efficiency = self.only_efficiency;
+        self.dirty_view = false;
+    }
+
+    fn selected_process(&self) -> Option<&ProcessInfo> {
+        let pid = self.selected_pid?;
+        self.displayed
+            .iter()
+            .find(|p| p.pid == pid)
+            .or_else(|| self.snapshot.processes.iter().find(|p| p.pid == pid))
+    }
+
+    fn render_summary_bar(&self, ui: &mut Ui<'_>) {
+        let theme = ui.theme();
+        let s = &self.snapshot.summary;
+
+        let cpu_color = if s.total_cpu_percent >= 85.0 {
+            theme.danger
+        } else if s.total_cpu_percent >= 60.0 {
+            theme.warning
+        } else {
+            theme.accent
+        };
+
+        let mem_color = if s.memory_load_percent >= 85 {
+            theme.danger
+        } else if s.memory_load_percent >= 70 {
+            theme.warning
+        } else {
+            theme.success
+        };
+
+        ui.row().w_fill().gap(10).children(|ui| {
+            summary_card(
+                ui,
+                IconName::Cpu,
+                "CPU",
+                &format_cpu(s.total_cpu_percent),
+                &format!("{} 个进程", s.process_count),
+                cpu_color,
+            );
+            summary_card(
+                ui,
+                IconName::Server,
+                "内存",
+                &format!("{}%", s.memory_load_percent),
+                &format!(
+                    "{} / {}",
+                    format_memory(s.memory_used_bytes),
+                    format_memory(s.memory_total_bytes)
+                ),
+                mem_color,
+            );
+            summary_card(
+                ui,
+                IconName::HardDrive,
+                "磁盘 I/O",
+                &format_rate(s.total_disk_bytes_per_sec),
+                "进程读写总吞吐",
+                theme.accent,
+            );
+            summary_card(
+                ui,
+                IconName::Wifi,
+                "网络",
+                &format_rate(s.total_network_bytes_per_sec),
+                if s.network_stats_active {
+                    "TCP 实时流量"
+                } else {
+                    "需管理员权限统计速率"
+                },
+                theme.accent,
+            );
+        });
+    }
+
+    fn render_toolbar(&mut self, ui: &mut Ui<'_>) {
+        let selected_proc = self.selected_process().cloned();
+        let is_elevated = self.snapshot.summary.is_elevated;
+        let eff_count = self.snapshot.summary.efficiency_count;
+
+        ui.row().w_fill().gap(8).items_center().children(|ui| {
+            ui.text_input(&mut self.search)
+                .icon(IconName::Search)
+                .clearable()
+                .placeholder("搜索进程名称、PID 或路径...")
+                .w(280);
+
+            if ui
+                .button(format!("效率模式 ({eff_count})"))
+                .icon(IconName::Leaf)
+                .outline()
+                .clicked()
+            {
+                self.only_efficiency = !self.only_efficiency;
+                self.dirty_view = true;
+            }
+            if self.only_efficiency {
+                ui.badge("已筛选").success();
+            }
+
+            if ui
+                .button(if self.paused { "继续" } else { "暂停" })
+                .icon(if self.paused {
+                    IconName::Play
+                } else {
+                    IconName::Pause
+                })
+                .outline()
+                .clicked()
+            {
+                let next = !self.paused;
+                self.set_paused(next);
+            }
+
+            if ui
+                .button("刷新")
+                .icon(IconName::Refresh)
+                .outline()
+                .clicked()
+            {
+                self.request_refresh();
+            }
+
+            if !is_elevated
+                && ui
+                    .button("管理员模式")
+                    .icon(IconName::Shield)
+                    .outline()
+                    .tooltip("以管理员身份重启，以解锁完整网络速率统计与高权限进程操作")
+                    .clicked()
+            {
+                match actions::restart_as_admin() {
+                    Ok(()) => ui.quit(),
+                    Err(e) => {
+                        ui.toast("提权失败").description(e).warning();
+                    }
+                }
+            }
+
+            ui.spacer();
+
+            if let Some(proc) = selected_proc {
+                if ui
+                    .button("结束任务")
+                    .icon(IconName::Close)
+                    .danger()
+                    .clicked()
+                {
+                    self.pending_confirm = Some(PendingConfirm::EndProcess {
+                        pid: proc.pid,
+                        name: proc.name,
+                    });
+                    ui.open_dialog("confirm_end");
+                }
+            } else {
+                ui.button("结束任务")
+                    .icon(IconName::Close)
+                    .outline()
+                    .disabled(true);
+            }
+        });
+    }
+
+    fn render_table(&mut self, ui: &mut Ui<'_>) {
+        let theme = ui.theme();
+        let net_stats_active = self.snapshot.summary.network_stats_active;
+
+        let columns = [
+            TableColumn::new("名称").w_fill().sortable().resizable(),
+            TableColumn::new("效率模式")
+                .w(112)
+                .align(Align::Center)
+                .sortable()
+                .resizable(),
+            TableColumn::new("CPU")
+                .w(88)
+                .align(Align::End)
+                .sortable()
+                .resizable(),
+            TableColumn::new("内存")
+                .w(110)
+                .align(Align::End)
+                .sortable()
+                .resizable(),
+            TableColumn::new("磁盘")
+                .w(112)
+                .align(Align::End)
+                .sortable()
+                .resizable(),
+            TableColumn::new("网络")
+                .w(124)
+                .align(Align::End)
+                .sortable()
+                .resizable(),
+            TableColumn::new("PID")
+                .w(82)
+                .align(Align::End)
+                .sortable()
+                .resizable(),
+        ];
+
+        // Map stable selected_pid to current row index before declaring the table.
+        let mut selected_idx = self
+            .selected_pid
+            .and_then(|pid| self.displayed.iter().position(|p| p.pid == pid));
+
+        let table = ui
+            .table(&columns, self.displayed.len())
+            .h_fill()
+            .row_height(30)
+            .scrollbar(Scrollbar::Auto)
+            .scrollbar_gutter()
+            .selected(&mut selected_idx)
+            .sort(&mut self.sort)
+            .column_widths(&mut self.column_widths)
+            .show(|row, i| {
+                let p = &self.displayed[i];
+
+                // 0: 名称
+                row.text(&p.name);
+
+                // 1: 效率模式状态
+                row.cell(|ui| match p.efficiency {
+                    EfficiencyMode::Active => {
+                        ui.row().gap(4).items_center().children(|ui| {
+                            ui.icon(IconName::Leaf)
+                                .size(13)
+                                .text_color(theme.success);
+                            ui.text("效率模式")
+                                .text_sm()
+                                .text_color(theme.success);
+                        });
+                    }
+                    EfficiencyMode::Normal => {
+                        ui.text("正常").text_sm().muted();
+                    }
+                    EfficiencyMode::Unavailable => {
+                        ui.text("-").text_sm().muted();
+                    }
+                });
+
+                // 2: CPU
+                let cpu_str = format_cpu(p.cpu_percent);
+                if p.cpu_percent >= 50.0 {
+                    row.text(cpu_str).mono().text_color(theme.danger);
+                } else if p.cpu_percent >= 15.0 {
+                    row.text(cpu_str).mono().text_color(theme.warning);
+                } else if p.cpu_percent >= 0.1 {
+                    row.text(cpu_str).mono();
+                } else {
+                    row.text(cpu_str).mono().muted();
+                }
+
+                // 3: 内存
+                let mem_str = format_memory(p.memory_bytes);
+                if p.memory_bytes >= 1024 * 1024 * 1024 {
+                    row.text(mem_str).mono().text_color(theme.warning);
+                } else {
+                    row.text(mem_str).mono();
+                }
+
+                // 4: 磁盘
+                let disk_str = format_rate(p.disk_bytes_per_sec);
+                if p.disk_bytes_per_sec >= 10.0 * 1024.0 * 1024.0 {
+                    row.text(disk_str).mono().text_color(theme.warning);
+                } else if p.disk_bytes_per_sec >= 1.0 {
+                    row.text(disk_str).mono();
+                } else {
+                    row.text(disk_str).mono().muted();
+                }
+
+                // 5: 网络
+                let net_str =
+                    format_network(p.network_bytes_per_sec, p.tcp_connections, net_stats_active);
+                if p.network_bytes_per_sec >= 1024.0 * 1024.0 {
+                    row.text(net_str).mono().text_color(theme.accent);
+                } else if p.network_bytes_per_sec >= 1.0 {
+                    row.text(net_str).mono();
+                } else {
+                    row.text(net_str).mono().muted();
+                }
+
+                // 6: PID
+                row.text(p.pid).mono().muted();
+            });
+
+        if table.changed() {
+            self.selected_pid = selected_idx.and_then(|i| self.displayed.get(i).map(|p| p.pid));
+        }
+        if table.sort_changed() {
+            self.dirty_view = true;
+        }
+        if let Some(i) = table.activated()
+            && let Some(p) = self.displayed.get(i)
+            && let Some(path) = &p.exe_path
+            && let Err(e) = actions::open_file_location(path)
+        {
+            ui.toast("无法打开位置").description(e).warning();
+        }
+
+        // Right-click context menu for the selected process.
+        let ctx_proc = self.selected_process().cloned();
+        ui.context_menu(&table.response()).children(|ui| {
+            if let Some(proc) = ctx_proc {
+                ui.menu_item(format!("{} (PID {})", proc.name, proc.pid))
+                    .disabled(true);
+                ui.menu_separator();
+
+                if ui
+                    .menu_item("结束进程")
+                    .icon(IconName::Close)
+                    .danger()
+                    .clicked()
+                {
+                    self.pending_confirm = Some(PendingConfirm::EndProcess {
+                        pid: proc.pid,
+                        name: proc.name.clone(),
+                    });
+                    ui.open_dialog("confirm_end");
+                }
+
+                if ui
+                    .menu_item("结束进程树")
+                    .icon(IconName::ListTree)
+                    .danger()
+                    .clicked()
+                {
+                    self.pending_confirm = Some(PendingConfirm::EndProcessTree {
+                        pid: proc.pid,
+                        name: proc.name.clone(),
+                    });
+                    ui.open_dialog("confirm_end");
+                }
+
+                ui.menu_separator();
+
+                let can_toggle_eff = proc.efficiency != EfficiencyMode::Unavailable;
+                let enable_eff = proc.efficiency != EfficiencyMode::Active;
+                let eff_label = if enable_eff {
+                    "开启效率模式"
+                } else {
+                    "关闭效率模式"
+                };
+                if ui
+                    .menu_item(eff_label)
+                    .icon(IconName::Leaf)
+                    .disabled(!can_toggle_eff)
+                    .clicked()
+                {
+                    match actions::set_efficiency_mode(proc.pid, enable_eff) {
+                        Ok(()) => {
+                            let state_txt = if enable_eff { "已开启" } else { "已关闭" };
+                            ui.toast(format!("{state_txt}效率模式"))
+                                .description(format!("{} (PID {})", proc.name, proc.pid))
+                                .success();
+                            self.request_refresh();
+                        }
+                        Err(e) => {
+                            ui.toast("切换效率模式失败").description(e).danger();
+                        }
+                    }
+                }
+
+                ui.menu_separator();
+
+                let has_path = proc.exe_path.is_some();
+                if ui
+                    .menu_item("打开文件所在位置")
+                    .icon(IconName::FolderOpen)
+                    .disabled(!has_path)
+                    .clicked()
+                    && let Some(path) = &proc.exe_path
+                    && let Err(e) = actions::open_file_location(path)
+                {
+                    ui.toast("打开失败").description(e).danger();
+                }
+
+                if ui
+                    .menu_item("属性")
+                    .icon(IconName::Info)
+                    .disabled(!has_path)
+                    .clicked()
+                    && let Some(path) = &proc.exe_path
+                    && let Err(e) = actions::show_file_properties(path)
+                {
+                    ui.toast("打开属性失败").description(e).danger();
+                }
+
+                ui.menu_separator();
+
+                if ui.menu_item("复制进程名").icon(IconName::Copy).clicked() {
+                    ui.copy_text(&proc.name);
+                    ui.toast("已复制进程名").description(&proc.name);
+                }
+
+                if ui.menu_item("复制 PID").icon(IconName::Copy).clicked() {
+                    let pid_str = proc.pid.to_string();
+                    ui.copy_text(&pid_str);
+                    ui.toast("已复制 PID").description(&pid_str);
+                }
+
+                if ui
+                    .menu_item("复制文件路径")
+                    .icon(IconName::Copy)
+                    .disabled(!has_path)
+                    .clicked()
+                    && let Some(path) = &proc.exe_path
+                {
+                    ui.copy_text(path);
+                    ui.toast("已复制文件路径").description(path);
+                }
+            } else {
+                ui.menu_item("请先右键点击一个进程").disabled(true);
+            }
+        });
+    }
+
+    fn render_confirm_dialog(&mut self, ui: &mut Ui<'_>) {
+        let (title, body, confirm_label) = match &self.pending_confirm {
+            Some(PendingConfirm::EndProcess { pid, name }) => (
+                "确认结束进程",
+                format!("确定要结束进程 \"{name}\" (PID {pid}) 吗？未保存的数据可能会丢失。"),
+                "结束进程",
+            ),
+            Some(PendingConfirm::EndProcessTree { pid, name }) => (
+                "确认结束进程树",
+                format!(
+                    "确定要结束 \"{name}\" (PID {pid}) 及其所有子进程吗？未保存的数据可能会丢失。"
+                ),
+                "结束进程树",
+            ),
+            None => ("确认操作", String::new(), "确定"),
+        };
+
+        let dialog = ui
+            .alert_dialog("confirm_end", title)
+            .description(&body)
+            .confirm(confirm_label)
+            .cancel("取消")
+            .danger();
+
+        if dialog.confirmed()
+            && let Some(action) = self.pending_confirm.take()
+        {
+            match action {
+                PendingConfirm::EndProcess { pid, name } => match actions::terminate_process(pid) {
+                    Ok(()) => {
+                        ui.toast("已结束进程")
+                            .description(format!("{name} (PID {pid})"))
+                            .success();
+                        if self.selected_pid == Some(pid) {
+                            self.selected_pid = None;
+                        }
+                        self.request_refresh();
+                    }
+                    Err(e) => {
+                        ui.toast("结束进程失败").description(e).danger();
+                    }
+                },
+                PendingConfirm::EndProcessTree { pid, name } => {
+                    match actions::terminate_process_tree(pid, &self.snapshot.processes) {
+                        Ok(count) => {
+                            ui.toast("已结束进程树")
+                                .description(format!("{name} (共结束 {count} 个进程)"))
+                                .success();
+                            if self.selected_pid == Some(pid) {
+                                self.selected_pid = None;
+                            }
+                            self.request_refresh();
+                        }
+                        Err(e) => {
+                            ui.toast("结束进程树失败").description(e).danger();
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn render_status_bar(&self, ui: &mut Ui<'_>) {
+        let theme = ui.theme();
+        let s = &self.snapshot.summary;
+        let selected_info = self.selected_process().map(|p| {
+            let path = p.exe_path.as_deref().unwrap_or("无路径信息");
+            format!(
+                "已选: {} (PID {}, 线程 {}, 句柄 {}) · {}",
+                p.name, p.pid, p.threads, p.handles, path
+            )
+        });
+
+        ui.container(
+            Style::row()
+                .w_fill()
+                .px(10)
+                .py(6)
+                .gap(12)
+                .bg(theme.surface)
+                .border(1, theme.border)
+                .rounded(theme.radius)
+                .items_center(),
+        )
+        .children(|ui| {
+            ui.text(format!(
+                "显示 {} / {} 个进程",
+                self.displayed.len(),
+                s.process_count
+            ))
+            .text_sm()
+            .muted();
+
+            if let Some(info) = selected_info {
+                ui.text("|").text_sm().muted();
+                ui.text(info).text_sm().muted().truncate();
+            }
+
+            ui.spacer();
+
+            if self.paused {
+                ui.badge("已暂停").warning();
+            }
+            if s.is_elevated {
+                ui.badge("管理员").primary();
+            } else {
+                ui.badge("标准权限");
+            }
+        });
+    }
+}
+
+fn summary_card(
+    ui: &mut Ui<'_>,
+    icon: IconName,
+    label: &str,
+    value: &str,
+    sub: &str,
+    accent: Color,
+) {
+    let theme = ui.theme();
+    ui.container(
+        Style::column()
+            .w_fill()
+            .px(12)
+            .py(10)
+            .gap(4)
+            .bg(theme.surface)
+            .border(1, theme.border)
+            .rounded(theme.radius),
+    )
+    .children(|ui| {
+        ui.row().gap(6).items_center().children(|ui| {
+            ui.icon(icon).size(14).text_color(accent);
+            ui.text(label).text_sm().muted();
+        });
+        ui.heading(value).mono().text_color(accent);
+        ui.text(sub).text_sm().muted().truncate();
+    });
+}
+
+impl App for TaskManagerApp {
+    fn update(&mut self, app: &mut AppControl<'_>) {
+        if app.windows().is_empty() {
+            app.quit();
+            return;
+        }
+        self.ensure_collector(app.waker());
+        if let Some(c) = &self.collector {
+            let mut latest = None;
+            while let Ok(sample) = c.rx.try_recv() {
+                latest = Some(sample);
+            }
+            if let Some(sample) = latest {
+                self.snapshot = sample;
+                self.dirty_view = true;
+            }
+        }
+    }
+
+    fn ui(&mut self, ui: &mut Ui<'_>) {
+        self.ensure_collector(ui.waker());
+
+        if self.search != self.last_search || self.only_efficiency != self.last_only_efficiency {
+            self.dirty_view = true;
+        }
+        if self.dirty_view {
+            self.rebuild_view();
+        }
+
+        ui.column().fill().p(12).gap(10).children(|ui| {
+            self.render_summary_bar(ui);
+            self.render_toolbar(ui);
+            self.render_table(ui);
+            self.render_status_bar(ui);
+        });
+
+        self.render_confirm_dialog(ui);
+    }
+}
+
+fn main() -> Result<(), cpui::Error> {
+    let options = Options::new("RTask 进程管理器")
+        .size(1160, 740)
+        .min_size(820, 480)
+        .centered()
+        .locale(Locale::zh_cn());
+    cpui::run(options, TaskManagerApp::new())
+}
