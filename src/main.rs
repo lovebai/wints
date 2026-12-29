@@ -4,9 +4,10 @@ mod actions;
 mod icons;
 mod model;
 mod monitor;
+mod settings;
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver};
 use std::thread;
 use std::time::Duration;
@@ -21,11 +22,13 @@ use crate::model::{
     format_network, format_rate,
 };
 use crate::monitor::ProcessMonitor;
+use crate::settings::{REFRESH_OPTIONS, Settings};
 
 struct CollectorHandle {
     rx: Receiver<SnapshotData>,
     paused: Arc<AtomicBool>,
     refresh_now: Arc<AtomicBool>,
+    refresh_interval_ms: Arc<AtomicU64>,
     stop: Arc<AtomicBool>,
 }
 
@@ -48,6 +51,7 @@ struct TaskManagerApp {
     search: String,
     only_efficiency: bool,
     paused: bool,
+    refresh_interval_ms: u64,
     sort: Option<Sort>,
     column_widths: Vec<f32>,
     selected_pid: Option<u32>,
@@ -59,6 +63,7 @@ struct TaskManagerApp {
 
 impl TaskManagerApp {
     fn new() -> Self {
+        let saved = Settings::load();
         Self {
             collector: None,
             snapshot: SnapshotData::default(),
@@ -66,7 +71,8 @@ impl TaskManagerApp {
             search: String::new(),
             only_efficiency: false,
             paused: false,
-            sort: Some(Sort::descending(2)), // Default sort by CPU descending
+            refresh_interval_ms: saved.refresh_interval_ms,
+            sort: saved.sort,
             column_widths: Vec::new(),
             selected_pid: None,
             pending_confirm: None,
@@ -76,6 +82,14 @@ impl TaskManagerApp {
         }
     }
 
+    fn persist_settings(&self) {
+        let s = Settings {
+            refresh_interval_ms: self.refresh_interval_ms,
+            sort: self.sort,
+        };
+        let _ = s.save();
+    }
+
     fn ensure_collector(&mut self, waker: Waker) {
         if self.collector.is_some() {
             return;
@@ -83,10 +97,12 @@ impl TaskManagerApp {
         let (tx, rx) = mpsc::channel();
         let paused = Arc::new(AtomicBool::new(self.paused));
         let refresh_now = Arc::new(AtomicBool::new(true));
+        let refresh_interval_ms = Arc::new(AtomicU64::new(self.refresh_interval_ms));
         let stop = Arc::new(AtomicBool::new(false));
 
         let paused_bg = Arc::clone(&paused);
         let refresh_bg = Arc::clone(&refresh_now);
+        let interval_bg = Arc::clone(&refresh_interval_ms);
         let stop_bg = Arc::clone(&stop);
 
         thread::Builder::new()
@@ -112,8 +128,9 @@ impl TaskManagerApp {
 
                     let forced = refresh_bg.swap(false, Ordering::Relaxed);
                     let is_paused = paused_bg.load(Ordering::Relaxed);
+                    let target_ms = interval_bg.load(Ordering::Relaxed).max(500);
 
-                    if forced || (!is_paused && elapsed_ms >= 1000) {
+                    if forced || (!is_paused && elapsed_ms >= target_ms) {
                         elapsed_ms = 0;
                         let sample = monitor.sample();
                         if tx.send(sample).is_err() {
@@ -129,8 +146,17 @@ impl TaskManagerApp {
             rx,
             paused,
             refresh_now,
+            refresh_interval_ms,
             stop,
         });
+    }
+
+    fn set_refresh_interval(&mut self, ms: u64) {
+        self.refresh_interval_ms = ms;
+        if let Some(c) = &self.collector {
+            c.refresh_interval_ms.store(ms, Ordering::Relaxed);
+        }
+        self.persist_settings();
     }
 
     fn request_refresh(&self) {
@@ -305,6 +331,15 @@ impl TaskManagerApp {
                 .clicked()
             {
                 self.request_refresh();
+            }
+
+            if ui
+                .select(&mut self.refresh_interval_ms, &REFRESH_OPTIONS)
+                .w(116)
+                .changed()
+            {
+                let ms = self.refresh_interval_ms;
+                self.set_refresh_interval(ms);
             }
 
             if !is_elevated
@@ -486,6 +521,7 @@ impl TaskManagerApp {
         }
         if table.sort_changed() {
             self.dirty_view = true;
+            self.persist_settings();
         }
         if let Some(i) = table.activated()
             && let Some(p) = self.displayed.get(i)
