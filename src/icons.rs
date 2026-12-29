@@ -11,7 +11,9 @@ use windows_sys::Win32::Graphics::Gdi::{
 use windows_sys::Win32::System::Com::{
     COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx,
 };
-use windows_sys::Win32::UI::Shell::{SHFILEINFOW, SHGFI_ICON, SHGFI_LARGEICON, SHGetFileInfoW};
+use windows_sys::Win32::UI::Shell::{
+    ExtractIconExW, SHFILEINFOW, SHGFI_ICON, SHGFI_LARGEICON, SHGetFileInfoW,
+};
 use windows_sys::Win32::UI::WindowsAndMessaging::{DestroyIcon, GetIconInfo, HICON, ICONINFO};
 
 const DEFAULT_MAX_ICON_CACHE_ENTRIES: usize = 512;
@@ -108,11 +110,26 @@ pub fn extract_exe_icon(exe_path: &str) -> Option<Bitmap> {
             std::mem::size_of::<SHFILEINFOW>() as u32,
             SHGFI_ICON | SHGFI_LARGEICON,
         );
-        if ok == 0 || shfi.hIcon.is_null() {
+        if ok != 0 && !shfi.hIcon.is_null() {
+            let result = hicon_to_bitmap(shfi.hIcon);
+            DestroyIcon(shfi.hIcon);
+            if result.is_some() {
+                return result;
+            }
+        }
+
+        let mut large_icon = std::ptr::null_mut();
+        let mut small_icon = std::ptr::null_mut();
+        let extracted = ExtractIconExW(wide.as_ptr(), 0, &mut large_icon, &mut small_icon, 1);
+        if !small_icon.is_null() {
+            DestroyIcon(small_icon);
+        }
+        if extracted == 0 || large_icon.is_null() {
             return None;
         }
-        let result = hicon_to_bitmap(shfi.hIcon);
-        DestroyIcon(shfi.hIcon);
+
+        let result = hicon_to_bitmap(large_icon);
+        DestroyIcon(large_icon);
         result
     }
 }
@@ -236,8 +253,8 @@ mod tests {
 
     #[test]
     fn extracts_explorer_icon() {
-        let bmp = extract_exe_icon(r"C:\Windows\explorer.exe")
-            .expect("explorer.exe should have an icon");
+        let bmp =
+            extract_exe_icon(r"C:\Windows\explorer.exe").expect("explorer.exe should have an icon");
         let (w, h) = bmp.size();
         assert!(w >= 16 && h >= 16, "unexpected icon size {w}x{h}");
         assert!(
