@@ -20,6 +20,7 @@ use windows_sys::Win32::System::Threading::{
 };
 
 use crate::actions::is_elevated;
+use crate::icons::IconCache;
 use crate::model::{EfficiencyMode, ProcessInfo, SnapshotData, SystemSummary};
 
 const SYSTEM_PROCESS_INFORMATION_CLASS: u32 = 5;
@@ -114,6 +115,7 @@ pub struct ProcessMonitor {
     prev_procs: HashMap<u32, PrevProcSample>,
     prev_tcp_bytes: HashMap<TcpConnKey, u64>,
     exe_cache: HashMap<u32, Option<String>>,
+    icon_cache: IconCache,
     raw_buf: Vec<u8>,
 }
 
@@ -132,6 +134,7 @@ impl ProcessMonitor {
             prev_procs: HashMap::with_capacity(512),
             prev_tcp_bytes: HashMap::with_capacity(256),
             exe_cache: HashMap::with_capacity(512),
+            icon_cache: IconCache::new(),
             raw_buf: vec![0u8; 512 * 1024],
         }
     }
@@ -219,6 +222,9 @@ impl ProcessMonitor {
                     };
 
                     let (exe_path, efficiency) = self.query_process_details(pid);
+                    let icon = exe_path
+                        .as_deref()
+                        .and_then(|path| self.icon_cache.get_or_load(path));
                     if efficiency == EfficiencyMode::Active {
                         efficiency_count += 1;
                     }
@@ -235,6 +241,7 @@ impl ProcessMonitor {
                         name,
                         name_lower,
                         exe_path,
+                        icon,
                         efficiency,
                         cpu_percent,
                         memory_bytes,

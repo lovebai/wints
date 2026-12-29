@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod actions;
+mod icons;
 mod model;
 mod monitor;
 
@@ -89,7 +90,7 @@ impl TaskManagerApp {
         let stop_bg = Arc::clone(&stop);
 
         thread::Builder::new()
-            .name("rtask-monitor".into())
+            .name("wints-monitor".into())
             .spawn(move || {
                 let mut monitor = ProcessMonitor::new();
                 // Prime baseline counters so the first visible sample has meaningful CPU/Disk deltas.
@@ -401,8 +402,19 @@ impl TaskManagerApp {
             .show(|row, i| {
                 let p = &self.displayed[i];
 
-                // 0: 名称
-                row.text(&p.name);
+                // 0: 名称（带应用图标）
+                row.cell(|ui| {
+                    ui.row().w_fill().gap(8).items_center().children(|ui| {
+                        if let Some(bmp) = &p.icon {
+                            ui.image(bmp).size(16, 16);
+                        } else {
+                            ui.icon(IconName::FileBinary)
+                                .size(15)
+                                .text_color(theme.muted_foreground);
+                        }
+                        ui.text(&p.name).truncate();
+                    });
+                });
 
                 // 1: 效率模式状态
                 row.cell(|ui| match p.efficiency {
@@ -782,7 +794,7 @@ impl App for TaskManagerApp {
 }
 
 fn main() -> Result<(), cpui::Error> {
-    let options = Options::new("RTask 进程管理器")
+    let options = Options::new("WinTS 进程管理器")
         .size(1160, 740)
         .min_size(820, 480)
         .centered()

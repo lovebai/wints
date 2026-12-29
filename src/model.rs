@@ -1,5 +1,7 @@
 use std::cmp::Ordering;
 
+use cpui::Bitmap;
+
 /// Windows Efficiency Mode (EcoQoS) state for a process.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default)]
 pub enum EfficiencyMode {
@@ -30,6 +32,7 @@ pub struct ProcessInfo {
     pub name: String,
     pub name_lower: String,
     pub exe_path: Option<String>,
+    pub icon: Option<Bitmap>,
     pub efficiency: EfficiencyMode,
     /// CPU usage percentage (0.0 ..= 100.0).
     pub cpu_percent: f32,
