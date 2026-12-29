@@ -214,7 +214,7 @@ pub fn format_network(bytes_per_sec: f64, tcp_connections: u32, stats_active: bo
     if bytes_per_sec >= 1.0 {
         format_rate(bytes_per_sec)
     } else if !stats_active && tcp_connections > 0 {
-        format!("0 B/s ({tcp_connections}连接)")
+        format!("0 B/s ({tcp_connections} conn)")
     } else {
         "0 B/s".to_string()
     }

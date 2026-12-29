@@ -5,24 +5,24 @@ use cpui::{Appearance, Sort, SortDirection};
 
 /// Available refresh intervals in milliseconds.
 pub const REFRESH_OPTIONS: [(u64, &str); 5] = [
-    (1000, "刷新: 1秒"),
-    (2000, "刷新: 2秒"),
-    (3000, "刷新: 3秒"),
-    (5000, "刷新: 5秒"),
-    (10000, "刷新: 10秒"),
+    (1000, "1s"),
+    (2000, "2s"),
+    (3000, "3s"),
+    (5000, "5s"),
+    (10000, "10s"),
 ];
 
 /// Available appearance themes.
 pub const APPEARANCE_OPTIONS: [(Appearance, &str); 3] = [
-    (Appearance::System, "主题: 系统"),
-    (Appearance::Light, "主题: 浅色"),
-    (Appearance::Dark, "主题: 深色"),
+    (Appearance::System, "System"),
+    (Appearance::Light, "Light"),
+    (Appearance::Dark, "Dark"),
 ];
 
 pub const DEFAULT_REFRESH_MS: u64 = 2000;
 pub const DEFAULT_WINDOW_SIZE: (f32, f32) = (1160.0, 740.0);
-const MIN_WINDOW_W: f32 = 820.0;
-const MIN_WINDOW_H: f32 = 480.0;
+const MIN_WINDOW_W: f32 = 640.0;
+const MIN_WINDOW_H: f32 = 440.0;
 const MAX_WINDOW_W: f32 = 3840.0;
 const MAX_WINDOW_H: f32 = 2160.0;
 const COLUMN_COUNT: usize = 7;
@@ -86,9 +86,10 @@ impl Settings {
 
     pub fn save_to(&self, path: &Path) -> Result<(), String> {
         if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent).map_err(|e| format!("无法创建配置目录: {e}"))?;
+            fs::create_dir_all(parent)
+                .map_err(|e| format!("Failed to create config directory: {e}"))?;
         }
-        fs::write(path, self.serialize()).map_err(|e| format!("无法保存配置文件: {e}"))
+        fs::write(path, self.serialize()).map_err(|e| format!("Failed to save config file: {e}"))
     }
 
     fn serialize(&self) -> String {

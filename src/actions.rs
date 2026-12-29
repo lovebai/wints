@@ -70,11 +70,11 @@ impl ProcessPriority {
 
     pub fn label(self) -> &'static str {
         match self {
-            ProcessPriority::High => "高",
-            ProcessPriority::AboveNormal => "高于正常",
-            ProcessPriority::Normal => "正常",
-            ProcessPriority::BelowNormal => "低于正常",
-            ProcessPriority::Low => "低",
+            ProcessPriority::High => "High",
+            ProcessPriority::AboveNormal => "Above Normal",
+            ProcessPriority::Normal => "Normal",
+            ProcessPriority::BelowNormal => "Below Normal",
+            ProcessPriority::Low => "Low",
         }
     }
 
@@ -147,19 +147,19 @@ pub fn get_process_priority(pid: u32) -> Option<ProcessPriority> {
 /// Set the scheduling priority class of a process.
 pub fn set_process_priority(pid: u32, priority: ProcessPriority) -> Result<(), String> {
     if pid == 0 || pid == 4 {
-        return Err("无法修改系统核心进程的优先级".to_string());
+        return Err("Cannot change priority of protected system process".to_string());
     }
     unsafe {
         let handle = OpenProcess(PROCESS_SET_INFORMATION, 0, pid);
         if handle.is_null() {
             let err = GetLastError();
-            return Err(format_win32_error("无法修改优先级", err));
+            return Err(format_win32_error("Cannot open process", err));
         }
         let ok = SetPriorityClass(handle, priority.to_win32());
         let err = GetLastError();
         CloseHandle(handle);
         if ok == 0 {
-            return Err(format_win32_error("设置优先级失败", err));
+            return Err(format_win32_error("Failed to set priority", err));
         }
     }
     Ok(())
@@ -168,21 +168,21 @@ pub fn set_process_priority(pid: u32, priority: ProcessPriority) -> Result<(), S
 /// Suspend all threads of a process.
 pub fn suspend_process(pid: u32) -> Result<(), String> {
     if pid == 0 || pid == 4 {
-        return Err("无法挂起系统核心进程".to_string());
+        return Err("Cannot suspend protected system process".to_string());
     }
     if pid == std::process::id() {
-        return Err("不能挂起进程管理器自身".to_string());
+        return Err("Cannot suspend WinTS itself".to_string());
     }
     unsafe {
         let handle = OpenProcess(PROCESS_SUSPEND_RESUME, 0, pid);
         if handle.is_null() {
             let err = GetLastError();
-            return Err(format_win32_error("无法挂起进程", err));
+            return Err(format_win32_error("Cannot suspend process", err));
         }
         let status = NtSuspendProcess(handle);
         CloseHandle(handle);
         if status != 0 {
-            return Err(format!("挂起进程失败（NTSTATUS 0x{:08X}）", status as u32));
+            return Err(format!("Failed to suspend process (NTSTATUS 0x{:08X})", status as u32));
         }
     }
     Ok(())
@@ -191,18 +191,18 @@ pub fn suspend_process(pid: u32) -> Result<(), String> {
 /// Resume all threads of a suspended process.
 pub fn resume_process(pid: u32) -> Result<(), String> {
     if pid == 0 || pid == 4 {
-        return Err("无法操作系统核心进程".to_string());
+        return Err("Cannot modify protected system process".to_string());
     }
     unsafe {
         let handle = OpenProcess(PROCESS_SUSPEND_RESUME, 0, pid);
         if handle.is_null() {
             let err = GetLastError();
-            return Err(format_win32_error("无法恢复进程", err));
+            return Err(format_win32_error("Cannot resume process", err));
         }
         let status = NtResumeProcess(handle);
         CloseHandle(handle);
         if status != 0 {
-            return Err(format!("恢复进程失败（NTSTATUS 0x{:08X}）", status as u32));
+            return Err(format!("Failed to resume process (NTSTATUS 0x{:08X})", status as u32));
         }
     }
     Ok(())
@@ -280,7 +280,7 @@ pub fn search_process_online(name: &str) -> Result<(), String> {
             SW_SHOWNORMAL,
         ) as isize;
         if res <= 32 {
-            return Err("无法打开默认浏览器".to_string());
+            return Err("Failed to open default browser".to_string());
         }
     }
     Ok(())
@@ -289,22 +289,22 @@ pub fn search_process_online(name: &str) -> Result<(), String> {
 /// Terminate a single process by PID.
 pub fn terminate_process(pid: u32) -> Result<(), String> {
     if pid == 0 || pid == 4 {
-        return Err("无法结束受保护的系统核心进程".to_string());
+        return Err("Cannot terminate protected system process".to_string());
     }
     if pid == std::process::id() {
-        return Err("不能在此结束进程管理器自身".to_string());
+        return Err("Cannot terminate WinTS itself".to_string());
     }
     unsafe {
         let handle = OpenProcess(PROCESS_TERMINATE, 0, pid);
         if handle.is_null() {
             let err = GetLastError();
-            return Err(format_win32_error("无法打开进程", err));
+            return Err(format_win32_error("Cannot open process", err));
         }
         let ok = TerminateProcess(handle, 1);
         let err = GetLastError();
         CloseHandle(handle);
         if ok == 0 {
-            return Err(format_win32_error("结束进程失败", err));
+            return Err(format_win32_error("Failed to terminate process", err));
         }
     }
     Ok(())
@@ -321,7 +321,7 @@ pub fn terminate_processes(pids: &[u32]) -> Result<usize, String> {
         }
     }
     if terminated == 0 {
-        Err(last_err.unwrap_or_else(|| "未能结束组内任何进程".to_string()))
+        Err(last_err.unwrap_or_else(|| "Failed to terminate any process in group".to_string()))
     } else {
         Ok(terminated)
     }
@@ -338,7 +338,7 @@ pub fn set_efficiency_mode_batch(pids: &[u32], enable: bool) -> Result<usize, St
         }
     }
     if updated == 0 {
-        Err(last_err.unwrap_or_else(|| "未能修改组内任何进程的效率模式".to_string()))
+        Err(last_err.unwrap_or_else(|| "Failed to update Efficiency Mode for group".to_string()))
     } else {
         Ok(updated)
     }
@@ -347,7 +347,7 @@ pub fn set_efficiency_mode_batch(pids: &[u32], enable: bool) -> Result<usize, St
 /// Terminate a process and all of its descendant processes.
 pub fn terminate_process_tree(root_pid: u32, snapshot: &[ProcessInfo]) -> Result<usize, String> {
     if root_pid == 0 || root_pid == 4 {
-        return Err("无法结束受保护的系统核心进程".to_string());
+        return Err("Cannot terminate protected system process".to_string());
     }
     let self_pid = std::process::id();
     let mut children_map: HashMap<u32, Vec<u32>> = HashMap::new();
@@ -382,7 +382,7 @@ pub fn terminate_process_tree(root_pid: u32, snapshot: &[ProcessInfo]) -> Result
     }
 
     if terminated == 0 {
-        Err(last_err.unwrap_or_else(|| "未能结束进程树中的任何进程".to_string()))
+        Err(last_err.unwrap_or_else(|| "Failed to terminate any process in tree".to_string()))
     } else {
         Ok(terminated)
     }
@@ -391,7 +391,7 @@ pub fn terminate_process_tree(root_pid: u32, snapshot: &[ProcessInfo]) -> Result
 /// Enable or disable Windows Efficiency Mode (EcoQoS + Idle priority) for a process.
 pub fn set_efficiency_mode(pid: u32, enable: bool) -> Result<(), String> {
     if pid == 0 || pid == 4 {
-        return Err("无法修改系统核心进程的效率模式".to_string());
+        return Err("Cannot change Efficiency Mode of system process".to_string());
     }
     unsafe {
         let handle = OpenProcess(
@@ -401,7 +401,7 @@ pub fn set_efficiency_mode(pid: u32, enable: bool) -> Result<(), String> {
         );
         if handle.is_null() {
             let err = GetLastError();
-            return Err(format_win32_error("无法修改效率模式", err));
+            return Err(format_win32_error("Cannot modify Efficiency Mode", err));
         }
 
         let state = PROCESS_POWER_THROTTLING_STATE {
@@ -432,7 +432,7 @@ pub fn set_efficiency_mode(pid: u32, enable: bool) -> Result<(), String> {
         CloseHandle(handle);
 
         if ok_throttle == 0 {
-            return Err(format_win32_error("设置效率模式失败", err_throttle));
+            return Err(format_win32_error("Failed to set Efficiency Mode", err_throttle));
         }
     }
     Ok(())
@@ -442,13 +442,13 @@ pub fn set_efficiency_mode(pid: u32, enable: bool) -> Result<(), String> {
 pub fn open_file_location(exe_path: &str) -> Result<(), String> {
     let path = Path::new(exe_path);
     if !path.exists() {
-        return Err("可执行文件路径不存在或无法访问".to_string());
+        return Err("Executable file path does not exist or is inaccessible".to_string());
     }
     Command::new("explorer.exe")
         .arg(format!("/select,{exe_path}"))
         .creation_flags(CREATE_NO_WINDOW)
         .spawn()
-        .map_err(|e| format!("无法打开资源管理器: {e}"))?;
+        .map_err(|e| format!("Failed to open Explorer: {e}"))?;
     Ok(())
 }
 
@@ -456,7 +456,7 @@ pub fn open_file_location(exe_path: &str) -> Result<(), String> {
 pub fn show_file_properties(exe_path: &str) -> Result<(), String> {
     let path = Path::new(exe_path);
     if !path.exists() {
-        return Err("可执行文件路径不存在或无法访问".to_string());
+        return Err("Executable file path does not exist or is inaccessible".to_string());
     }
     let verb = to_wide_null("properties");
     let file = to_wide_null(exe_path);
@@ -469,7 +469,7 @@ pub fn show_file_properties(exe_path: &str) -> Result<(), String> {
         info.nShow = SW_SHOWNORMAL;
         if ShellExecuteExW(&mut info) == 0 {
             let err = GetLastError();
-            return Err(format_win32_error("无法打开文件属性", err));
+            return Err(format_win32_error("Failed to open file properties", err));
         }
     }
     Ok(())
@@ -477,7 +477,7 @@ pub fn show_file_properties(exe_path: &str) -> Result<(), String> {
 
 /// Relaunch the current executable with UAC elevation ("runas").
 pub fn restart_as_admin() -> Result<(), String> {
-    let exe = std::env::current_exe().map_err(|e| format!("无法获取当前程序路径: {e}"))?;
+    let exe = std::env::current_exe().map_err(|e| format!("Cannot resolve executable path: {e}"))?;
     let exe_str = exe.to_string_lossy();
     let verb = to_wide_null("runas");
     let file = to_wide_null(&exe_str);
@@ -491,7 +491,7 @@ pub fn restart_as_admin() -> Result<(), String> {
             SW_SHOWNORMAL,
         ) as isize;
         if res <= 32 {
-            return Err("用户取消或无法以管理员身份启动".to_string());
+            return Err("Elevation cancelled or failed".to_string());
         }
     }
     Ok(())
@@ -499,9 +499,9 @@ pub fn restart_as_admin() -> Result<(), String> {
 
 fn format_win32_error(prefix: &str, code: u32) -> String {
     match code {
-        5 => format!("{prefix}：权限不足（建议以管理员身份运行）"),
-        87 => format!("{prefix}：进程已退出或参数无效"),
-        _ => format!("{prefix}（错误码 {code}）"),
+        5 => format!("{prefix}: Access denied (try running as Administrator)"),
+        87 => format!("{prefix}: Process has exited or invalid parameter"),
+        _ => format!("{prefix} (Win32 error {code})"),
     }
 }
 
