@@ -67,6 +67,49 @@ pub struct ProcessInfo {
     pub tcp_connections: u32,
     pub threads: u32,
     pub handles: u32,
+    pub is_system: bool,
+}
+
+/// Returns whether a process is considered a Windows system / Session-0 service process.
+pub fn is_system_process(pid: u32, session_id: u32, name_lower: &str) -> bool {
+    if pid <= 4 || session_id == 0 {
+        return true;
+    }
+    matches!(
+        name_lower,
+        "system"
+            | "registry"
+            | "memory compression"
+            | "secure system"
+            | "smss.exe"
+            | "csrss.exe"
+            | "wininit.exe"
+            | "winlogon.exe"
+            | "services.exe"
+            | "lsass.exe"
+            | "svchost.exe"
+            | "dwm.exe"
+            | "fontdrvhost.exe"
+            | "sihost.exe"
+            | "ctfmon.exe"
+            | "taskhostw.exe"
+            | "runtimebroker.exe"
+            | "dllhost.exe"
+            | "conhost.exe"
+            | "audiodg.exe"
+            | "spoolsv.exe"
+            | "wudfhost.exe"
+            | "searchindexer.exe"
+            | "applicationframehost.exe"
+            | "startmenuexperiencehost.exe"
+            | "shellexperiencehost.exe"
+            | "textinputhost.exe"
+            | "widgetservice.exe"
+            | "securityhealthservice.exe"
+            | "securityhealthsystray.exe"
+            | "msmpeng.exe"
+            | "nissrv.exe"
+    )
 }
 
 impl ProcessInfo {
@@ -417,6 +460,7 @@ mod tests {
             tcp_connections: 1,
             threads: 4,
             handles: 50,
+            is_system: false,
         }
     }
 

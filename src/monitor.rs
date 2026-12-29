@@ -21,7 +21,9 @@ use windows_sys::Win32::System::Threading::{
 
 use crate::actions::is_elevated;
 use crate::icons::IconCache;
-use crate::model::{EfficiencyMode, ProcessInfo, SnapshotData, SystemSummary};
+use crate::model::{
+    EfficiencyMode, ProcessInfo, SnapshotData, SystemSummary, is_system_process,
+};
 
 const SYSTEM_PROCESS_INFORMATION_CLASS: u32 = 5;
 const STATUS_INFO_LENGTH_MISMATCH: i32 = 0xC0000004u32 as i32;
@@ -235,6 +237,8 @@ impl ProcessMonitor {
                     total_disk_bps += disk_bytes_per_sec;
                     total_net_bps += network_bytes_per_sec;
 
+                    let is_system = is_system_process(pid, entry.session_id, &name_lower);
+
                     processes.push(ProcessInfo {
                         pid,
                         parent_pid,
@@ -250,6 +254,7 @@ impl ProcessMonitor {
                         tcp_connections,
                         threads: entry.number_of_threads,
                         handles: entry.handle_count,
+                        is_system,
                     });
                 }
 

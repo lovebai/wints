@@ -76,6 +76,7 @@ struct TaskManagerApp {
     search: String,
     only_efficiency: bool,
     group_processes: bool,
+    show_system_processes: bool,
     expanded_groups: HashSet<String>,
     paused: bool,
     refresh_interval_ms: u64,
@@ -102,6 +103,7 @@ impl TaskManagerApp {
             search: String::new(),
             only_efficiency: false,
             group_processes: saved.group_processes,
+            show_system_processes: saved.show_system_processes,
             expanded_groups: HashSet::new(),
             paused: false,
             refresh_interval_ms: saved.refresh_interval_ms,
@@ -127,6 +129,7 @@ impl TaskManagerApp {
             column_widths: self.column_widths.clone(),
             appearance: self.appearance,
             group_processes: self.group_processes,
+            show_system_processes: self.show_system_processes,
         };
         let _ = s.save();
     }
@@ -220,6 +223,9 @@ impl TaskManagerApp {
             .processes
             .iter()
             .filter(|p| {
+                if !self.show_system_processes && p.is_system {
+                    return false;
+                }
                 if self.only_efficiency && p.efficiency != EfficiencyMode::Active {
                     return false;
                 }
@@ -382,6 +388,26 @@ impl TaskManagerApp {
                 .clicked()
             {
                 self.group_processes = !self.group_processes;
+                self.dirty_view = true;
+                self.persist_settings();
+            }
+
+            if ui
+                .button(if self.show_system_processes {
+                    "系统进程: 显"
+                } else {
+                    "系统进程: 隐"
+                })
+                .icon(if self.show_system_processes {
+                    IconName::Eye
+                } else {
+                    IconName::EyeOff
+                })
+                .outline()
+                .tooltip("显示或隐藏 Windows 系统进程与 Session 0 后台服务")
+                .clicked()
+            {
+                self.show_system_processes = !self.show_system_processes;
                 self.dirty_view = true;
                 self.persist_settings();
             }

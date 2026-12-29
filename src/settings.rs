@@ -36,6 +36,7 @@ pub struct Settings {
     pub column_widths: Vec<f32>,
     pub appearance: Appearance,
     pub group_processes: bool,
+    pub show_system_processes: bool,
 }
 
 impl Default for Settings {
@@ -47,6 +48,7 @@ impl Default for Settings {
             column_widths: Vec::new(),
             appearance: Appearance::System,
             group_processes: true,
+            show_system_processes: true,
         }
     }
 }
@@ -115,7 +117,7 @@ impl Settings {
             Appearance::Dark => "dark",
         };
         format!(
-            "refresh_interval_ms={}\nsort_column={}\nsort_direction={}\nwindow_width={:.0}\nwindow_height={:.0}\ncolumn_widths={}\nappearance={}\ngroup_processes={}\n",
+            "refresh_interval_ms={}\nsort_column={}\nsort_direction={}\nwindow_width={:.0}\nwindow_height={:.0}\ncolumn_widths={}\nappearance={}\ngroup_processes={}\nshow_system_processes={}\n",
             self.refresh_interval_ms,
             col_str,
             dir_str,
@@ -124,6 +126,7 @@ impl Settings {
             widths_str,
             appearance_str,
             self.group_processes,
+            self.show_system_processes,
         )
     }
 
@@ -175,6 +178,11 @@ impl Settings {
                     "false" | "0" => settings.group_processes = false,
                     _ => {}
                 },
+                "show_system_processes" => match val.to_ascii_lowercase().as_str() {
+                    "true" | "1" => settings.show_system_processes = true,
+                    "false" | "0" => settings.show_system_processes = false,
+                    _ => {}
+                },
                 _ => {}
                 },
                 "window_width" => {
@@ -220,6 +228,11 @@ impl Settings {
                     "false" | "0" => settings.group_processes = false,
                     _ => {}
                 },
+                "show_system_processes" => match val.to_ascii_lowercase().as_str() {
+                    "true" | "1" => settings.show_system_processes = true,
+                    "false" | "0" => settings.show_system_processes = false,
+                    _ => {}
+                },
                 _ => {}
             }
         }
@@ -253,6 +266,7 @@ mod tests {
                 column_widths: vec![-1.0, 120.0, 90.0, 115.0, 110.0, 130.0, 85.0],
                 appearance: Appearance::Dark,
                 group_processes: true,
+                show_system_processes: false,
             },
             Settings {
                 refresh_interval_ms: 1000,
@@ -261,6 +275,7 @@ mod tests {
                 column_widths: Vec::new(),
                 appearance: Appearance::Light,
                 group_processes: false,
+                show_system_processes: true,
             },
             Settings {
                 refresh_interval_ms: 10000,
@@ -269,6 +284,7 @@ mod tests {
                 column_widths: vec![260.0, 112.0, 88.0, 110.0, 112.0, 124.0, 82.0],
                 appearance: Appearance::System,
                 group_processes: true,
+                show_system_processes: true,
             },
         ];
 
