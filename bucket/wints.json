@@ -1,30 +1,30 @@
 {
-    "version": "0.1.0",
-    "description": "A lightweight, fast, CPU-rendered Windows Process & System Manager built with Rust and CPUI.",
-    "homepage": "https://github.com/lovebai/wints",
-    "license": "GPL-3.0-only",
-    "architecture": {
-        "64bit": {
-            "url": "https://github.com/lovebai/wints/releases/download/v0.1.0/wints-windows-x86_64.zip",
-            "hash": "54383454d0dfd01ab4bf2efc6df69859df1275f67f3e02e91b91c1a662c7cce2"
-        }
-    },
-    "bin": "wints.exe",
-    "shortcuts": [
-        [
-            "wints.exe",
-            "WinTS"
-        ]
-    ],
-    "checkver": "github",
-    "autoupdate": {
-        "architecture": {
-            "64bit": {
-                "url": "https://github.com/lovebai/wints/releases/download/v$version/wints-windows-x86_64.zip",
-                "hash": {
-                    "url": "$baseurl/SHA256SUMS.txt"
-                }
-            }
-        }
+  "version": "0.1.1",
+  "description": "A lightweight, fast, CPU-rendered Windows Process & System Manager built with Rust and CPUI.",
+  "homepage": "https://github.com/lovebai/wints",
+  "license": "GPL-3.0-only",
+  "architecture": {
+    "64bit": {
+      "url": "https://github.com/lovebai/wints/releases/download/v0.1.1/wints-windows-x86_64.zip",
+      "hash": "e57fa4afadfa78a6d306016d392bc26e8cbcf83bfa6c4ba2912121e37041c89d"
     }
+  },
+  "bin": "wints.exe",
+  "shortcuts": [
+    [
+      "wints.exe",
+      "WinTS"
+    ]
+  ],
+  "checkver": "github",
+  "autoupdate": {
+    "architecture": {
+      "64bit": {
+        "url": "https://github.com/lovebai/wints/releases/download/v$version/wints-windows-x86_64.zip",
+        "hash": {
+          "url": "$baseurl/SHA256SUMS.txt"
+        }
+      }
+    }
+  }
 }
