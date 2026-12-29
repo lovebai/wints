@@ -33,6 +33,8 @@ fn main() {
         let status = Command::new("rc.exe")
             .args([
                 "/nologo",
+                "/I",
+                "assets",
                 "/fo",
                 res.to_str().expect("invalid OUT_DIR path"),
                 "assets/wints.rc",
