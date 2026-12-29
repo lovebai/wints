@@ -310,6 +310,40 @@ pub fn terminate_process(pid: u32) -> Result<(), String> {
     Ok(())
 }
 
+/// Terminate a list of processes (used for ending an entire process group).
+pub fn terminate_processes(pids: &[u32]) -> Result<usize, String> {
+    let mut terminated = 0usize;
+    let mut last_err = None;
+    for &pid in pids {
+        match terminate_process(pid) {
+            Ok(()) => terminated += 1,
+            Err(e) => last_err = Some(e),
+        }
+    }
+    if terminated == 0 {
+        Err(last_err.unwrap_or_else(|| "未能结束组内任何进程".to_string()))
+    } else {
+        Ok(terminated)
+    }
+}
+
+/// Enable or disable Efficiency Mode for a batch of processes.
+pub fn set_efficiency_mode_batch(pids: &[u32], enable: bool) -> Result<usize, String> {
+    let mut updated = 0usize;
+    let mut last_err = None;
+    for &pid in pids {
+        match set_efficiency_mode(pid, enable) {
+            Ok(()) => updated += 1,
+            Err(e) => last_err = Some(e),
+        }
+    }
+    if updated == 0 {
+        Err(last_err.unwrap_or_else(|| "未能修改组内任何进程的效率模式".to_string()))
+    } else {
+        Ok(updated)
+    }
+}
+
 /// Terminate a process and all of its descendant processes.
 pub fn terminate_process_tree(root_pid: u32, snapshot: &[ProcessInfo]) -> Result<usize, String> {
     if root_pid == 0 || root_pid == 4 {
